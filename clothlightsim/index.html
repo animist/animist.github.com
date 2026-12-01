@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cloth Light Simulator</title>
+<style>
+  :root {
+    --panel-bg: rgba(14, 14, 18, 0.82);
+    --panel-border: rgba(255, 255, 255, 0.08);
+    --text: #e8e6e3;
+    --muted: #8d8a86;
+    --accent: #f0b070;
+  }
+  html, body { margin: 0; height: 100%; background: #040405; color: var(--text);
+    font-family: "Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", system-ui, sans-serif; overflow: hidden; }
+  canvas { display: block; }
+  #panel {
+    position: fixed; top: 16px; right: 16px; width: 290px; max-height: calc(100% - 32px);
+    overflow-y: auto; background: var(--panel-bg); border: 1px solid var(--panel-border);
+    border-radius: 12px; padding: 14px 16px 16px; box-sizing: border-box;
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); font-size: 12px;
+  }
+  #panel.collapsed .body { display: none; }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .head h1 { font-size: 13px; font-weight: 600; margin: 0; letter-spacing: .04em; }
+  .head button { background: none; border: 1px solid var(--panel-border); color: var(--muted);
+    border-radius: 6px; padding: 2px 8px; cursor: pointer; font-size: 11px; }
+  .tabs { display: flex; gap: 6px; margin-top: 12px; }
+  .tab { flex: 1; border: 1px solid var(--panel-border); background: rgba(255,255,255,.03); color: var(--muted);
+    border-radius: 8px; padding: 6px 6px 7px; cursor: pointer; font-size: 11px; text-align: left; }
+  .tab.active { border-color: rgba(255,255,255,.35); color: var(--text); background: rgba(255,255,255,.08); }
+  .tab .dot { display: block; height: 6px; border-radius: 3px; margin-bottom: 5px; }
+  .tab.off .dot { opacity: .2; }
+  .swatch { height: 22px; border-radius: 6px; margin: 10px 0 4px; border: 1px solid var(--panel-border); }
+  .group { margin-top: 14px; }
+  .group > .label { color: var(--muted); font-size: 10px; letter-spacing: .12em; margin-bottom: 6px; }
+  .row { margin: 8px 0; }
+  .row .top { display: flex; justify-content: space-between; margin-bottom: 3px; }
+  .row .val { color: var(--muted); font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; accent-color: var(--accent); margin: 0; }
+  input.hue { -webkit-appearance: none; appearance: none; height: 8px; border-radius: 4px;
+    background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); }
+  input.hue::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%;
+    background: #fff; border: 2px solid #222; cursor: pointer; }
+  input.hue::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: #fff; border: 2px solid #222; }
+  .presets { display: flex; flex-wrap: wrap; gap: 6px; }
+  .presets button { flex: 1 1 auto; border: 1px solid var(--panel-border); background: rgba(255,255,255,.04);
+    color: var(--text); border-radius: 6px; padding: 5px 6px; cursor: pointer; font-size: 11px; }
+  .presets button:hover { background: rgba(255,255,255,.1); }
+  .check { display: flex; align-items: center; gap: 8px; margin: 8px 0; cursor: pointer; }
+  .sub { color: var(--muted); font-size: 10px; margin: 4px 0 0; }
+  #hint { position: fixed; left: 16px; bottom: 14px; color: var(--muted); font-size: 11px; pointer-events: none; }
+  @media (max-width: 640px) {
+    #panel { left: 16px; right: 16px; width: auto; top: auto; bottom: 16px; max-height: 55%; }
+    #hint { display: none; }
+  }
+</style>
+</head>
+<body>
+<div id="panel">
+  <div class="head">
+    <h1>布と光のシミュレータ</h1>
+    <button id="toggle">閉じる</button>
+  </div>
+  <div class="body">
+    <div class="tabs" id="tabs"></div>
+    <label class="check"><input type="checkbox" id="lightOn"> <span id="lightOnLabel">この灯を点ける</span></label>
+    <div class="swatch" id="swatch"></div>
+    <div class="group" id="g-light"><div class="label">光の色</div></div>
+    <div class="group" id="g-shape"><div class="label">光源の形と位置</div></div>
+    <div class="group">
+      <div class="label">色プリセット（選択中の灯）</div>
+      <div class="presets" id="presets"></div>
+    </div>
+    <div class="group">
+      <div class="label">3灯の構成</div>
+      <div class="presets" id="layouts"></div>
+      <label class="check"><input type="checkbox" id="autoHue"> 点いている灯の色相をめぐらせる</label>
+    </div>
+    <div class="group" id="g-cloth"><div class="label">布と空間</div></div>
+  </div>
+</div>
+<div id="hint">ドラッグで視点回転 ・ ホイールでズーム ・ 右ドラッグで移動</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+// ------------------------------------------------------------
+//  Parameters
+// ------------------------------------------------------------
+const NL = 3;
+const LIGHTS = [
+  { on: true,  hue: 28,  sat: 65, power: 55, angle: 40, soft: 0.5,  x:  0.00, z:  0.30, aimY: 1.3 },
+  { on: true,  hue: 220, sat: 90, power: 45, angle: 32, soft: 0.5,  x: -0.40, z: -0.25, aimY: 1.8 },
+  { on: true,  hue: 320, sat: 80, power: 35, angle: 26, soft: 0.5,  x:  0.45, z:  0.20, aimY: 2.2 },
+];
+const G = { count: 3, gap: 0.35, stagger: 0.3, width: 0.42, wind: 0.8, trans: 0.55, haze: 0.35, exposure: 1.0, ambient: 0.03 };
+let sel = 0;
+
+const MAXC = 7;
+const CLOTH_H = 3.0, CLOTH_TOP = 3.3, LIGHT_Y = 0.06;
+
+// ------------------------------------------------------------
+//  Renderer / scene
+// ------------------------------------------------------------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.setClearColor(0x040405);
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.05, 50);
+camera.position.set(2.4, 1.4, 5.6);
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 1.6, 0);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI * 0.52;
+controls.minDistance = 0.6;
+controls.maxDistance = 12;
+controls.update();
+
+const vecs = () => Array.from({ length: NL }, () => new THREE.Vector3());
+const U = {
+  uTime:      { value: 0 },
+  uWind:      { value: G.wind },
+  uSize:      { value: new THREE.Vector2(G.width, CLOTH_H) },
+  uTop:       { value: CLOTH_TOP },
+  uLPos:      { value: vecs() },
+  uLDir:      { value: vecs() },
+  uLCol:      { value: vecs() },              // linear color * intensity (0 when off)
+  uLCosO:     { value: new Array(NL).fill(0.8) },
+  uLCosI:     { value: new Array(NL).fill(0.9) },
+  uBounceCol: { value: new THREE.Vector3() }, // sum of all light colors * intensity
+  uTrans:     { value: G.trans },
+  uHaze:      { value: G.haze },
+  uExposure:  { value: G.exposure },
+  uAmbient:   { value: G.ambient },
+  uBeamLen:   { value: 4.2 },
+  uCloth:     { value: Array.from({ length: MAXC }, () => new THREE.Vector4()) }, // x, -, z, phase
+  uCount:     { value: 1 },
+};
+
+// ------------------------------------------------------------
+//  GLSL shared code
+// ------------------------------------------------------------
+const COMMON = /* glsl */`
+#define NL ${NL}
+#define MAXC ${MAXC}
+uniform vec4 uCloth[MAXC];
+uniform int uCount;
+uniform float uTime, uWind, uTop, uTrans, uHaze, uExposure, uAmbient, uBeamLen;
+uniform vec2 uSize;
+uniform vec3 uLPos[NL], uLDir[NL], uLCol[NL];
+uniform float uLCosO[NL], uLCosI[NL];
+uniform vec3 uBounceCol;
+
+float hash(vec3 p){ p = fract(p*0.3183099 + vec3(0.11,0.17,0.13)); p *= 17.0;
+  return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
+float vnoise(vec3 x){
+  vec3 i = floor(x); vec3 f = fract(x); f = f*f*(3.0-2.0*f);
+  return mix(mix(mix(hash(i),              hash(i+vec3(1,0,0)), f.x),
+                 mix(hash(i+vec3(0,1,0)),  hash(i+vec3(1,1,0)), f.x), f.y),
+             mix(mix(hash(i+vec3(0,0,1)),  hash(i+vec3(1,0,1)), f.x),
+                 mix(hash(i+vec3(0,1,1)),  hash(i+vec3(1,1,1)), f.x), f.y), f.z) * 2.0 - 1.0;
+}
+
+// Hanging cloth surface: uv -> world position (top edge fixed to the rod).
+// cl = (x offset, -, z offset, phase) of one cloth.
+vec3 clothPos(vec2 uv, vec4 cl){
+  float s = 1.0 - uv.y;                 // 0 = top (fixed), 1 = bottom (free)
+  float x = (uv.x - 0.5) * uSize.x;
+  float y = uTop - s * uSize.y;
+  float t = uTime + cl.w;
+  float amp = pow(s, 1.35);
+  float w = uWind;
+  float folds = (sin(x*30.0 + 0.7)*0.011 + sin(x*67.0 + 2.1)*0.0035) * (0.3 + 0.7*s);
+  float z = sin(s*3.4 - t*0.8)*0.06
+          + sin(s*8.0 - t*1.55 + x*4.0)*0.016
+          + vnoise(vec3(x*3.0, s*2.5 - t*0.35, t*0.15))*0.05;
+  z *= amp * w;
+  z += sin(x*14.0 + s*5.0 - t*1.2) * 0.006 * amp * w;
+  float xo  = (sin(s*2.2 - t*0.55)*0.05 + vnoise(vec3(1.7 + cl.w, s*1.5 - t*0.2, t*0.1))*0.03) * amp * w;
+  float ang = (sin(t*0.37 + s*1.8)*0.22 + vnoise(vec3(4.2 + cl.w, s, t*0.12))*0.12) * amp * w;
+  ang *= 0.42 / max(uSize.x, 0.42);    // wide cloth twists less
+  vec3 p = vec3(x, y, z + folds);
+  float c = cos(ang), sn = sin(ang);
+  p.xz = vec2(c*p.x + sn*p.z, -sn*p.x + c*p.z);
+  p.x += xo;
+  return p + vec3(cl.x, 0.0, cl.z);
+}
+
+// Spot light irradiance at P (unoccluded). l = direction to the light.
+vec3 spotE(vec3 P, vec3 lp, vec3 ld, vec3 col, float co, float ci, out vec3 l){
+  vec3 L = lp - P;
+  float d2 = dot(L, L);
+  l = L * inversesqrt(d2);
+  float cs = dot(-l, ld);
+  float cone = smoothstep(co, ci, cs) + 0.035 * max(cs, 0.0) * max(cs, 0.0);
+  return col * cone / (d2 + 0.02);
+}
+
+// How much one cloth blocks the segment P -> lp (0..1), approximating the
+// cloth as its rest plane z=cl.z shifted by its sway at that height.
+float clothBlock(vec3 P, vec3 lp, vec4 cl){
+  float dz = lp.z - P.z;
+  if (abs(dz) < 1e-4) return 0.0;
+  float t = (cl.z - P.z) / dz;
+  if (t <= 0.0 || t >= 1.0) return 0.0;
+  vec3 h = mix(P, lp, t);
+  float s = (uTop - h.y) / uSize.y;
+  if (s < -0.05 || s > 1.05 || abs(h.x - cl.x) > uSize.x + 0.3) return 0.0;
+  vec3 c = clothPos(vec2(0.5, 1.0 - clamp(s, 0.0, 1.0)), cl);
+  float soft = 0.006 + 0.02 * length(P - h);
+  float hw = uSize.x * 0.5;
+  float inX = smoothstep(hw + soft, hw - soft, abs(h.x - c.x));
+  float inY = smoothstep(-soft, soft, s) * smoothstep(1.0 + soft, 1.0 - soft, s);
+  return inX * inY;
+}
+
+// Fraction of light from lp that reaches P past all cloths (except index 'self').
+float clothPass(vec3 P, vec3 lp, float self){
+  float pass = 1.0;
+  for (int j = 0; j < MAXC; j++) {
+    if (j >= uCount) break;
+    if (float(j) == self) continue;
+    pass *= 1.0 - clothBlock(P, lp, uCloth[j]) * (1.0 - 0.45*uTrans);
+  }
+  return pass;
+}
+
+vec3 aces(vec3 x){
+  const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
+  return clamp((x*(a*x + b)) / (x*(c*x + d) + e), 0.0, 1.0);
+}
+vec3 toDisplay(vec3 hdr){ return pow(aces(hdr * uExposure), vec3(1.0/2.2)); }
+`;
+
+// ------------------------------------------------------------
+//  Cloth
+// ------------------------------------------------------------
+function clothMaterial(idx) {
+  return new THREE.ShaderMaterial({
+  uniforms: Object.assign({ uSelf: { value: idx }, uMe: { value: U.uCloth.value[idx] } }, U),
+  side: THREE.DoubleSide,
+  extensions: { derivatives: true },
+  vertexShader: COMMON + /* glsl */`
+    uniform vec4 uMe;
+    varying vec3 vWorld; varying vec3 vNormal; varying vec2 vUv;
+    void main(){
+      vec2 e = vec2(1.0/128.0, 1.0/512.0);
+      vec3 p = clothPos(uv, uMe);
+      vec3 T = clothPos(uv + vec2(e.x, 0.0), uMe) - clothPos(uv - vec2(e.x, 0.0), uMe);
+      vec3 B = clothPos(uv + vec2(0.0, e.y), uMe) - clothPos(uv - vec2(0.0, e.y), uMe);
+      vNormal = normalize(cross(T, B));
+      vWorld = p; vUv = uv;
+      gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+    }`,
+  fragmentShader: COMMON + /* glsl */`
+    uniform float uSelf;
+    varying vec3 vWorld; varying vec3 vNormal; varying vec2 vUv;
+    void main(){
+      vec3 N = normalize(vNormal);
+      if (!gl_FrontFacing) N = -N;          // always the side facing the viewer
+      vec3 V = normalize(cameraPosition - vWorld);
+
+      vec2 q = vUv * uSize * 520.0;
+      float fw = fwidth(q.x) + fwidth(q.y);
+      float weave = 0.5 + 0.5 * sin(q.x) * sin(q.y);
+      float weaveAmt = 1.0 - smoothstep(0.6, 2.5, fw);
+      float slub = vnoise(vec3(vUv.x*uSize.x*70.0, vUv.y*260.0, uSelf*7.0));
+      vec3 albedo = vec3(0.93, 0.92, 0.89) * (1.0 - 0.08*weaveAmt*(1.0 - weave)) * (1.0 + 0.03*slub);
+      float NdV = max(dot(N, V), 0.0);
+
+      vec3 col = vec3(0.0);
+      for (int i = 0; i < NL; i++) {
+        vec3 l;
+        vec3 E = spotE(vWorld, uLPos[i], uLDir[i], uLCol[i], uLCosO[i], uLCosI[i], l);
+        E *= clothPass(vWorld, uLPos[i], uSelf);   // shadows cast by the other cloths
+        float NdL = dot(N, l);
+        float wrap = 0.15;
+        float refl = max((NdL + wrap) / (1.0 + wrap), 0.0) * (1.0 - 0.6*uTrans);
+        float forward = pow(max(dot(V, -l), 0.0), 6.0);
+        float trans = max(-NdL, 0.0) * uTrans * (0.8 + 1.2*forward);
+        float sheen = pow(1.0 - NdV, 4.0) * 0.35 * max(NdL + 0.2, 0.0);
+        col += albedo * E * (refl + trans) + E * sheen * 0.5;
+      }
+
+      float nearFloor = exp(-max(vWorld.y, 0.0) * 1.6);
+      col += albedo * uBounceCol * 0.012 * nearFloor * (0.5 + 0.5*max(-N.y, 0.0));
+      col += albedo * uAmbient * vec3(0.75, 0.8, 0.9);
+      gl_FragColor = vec4(toDisplay(col), 1.0);
+    }`,
+  });
+}
+// one mesh + rod + two wires per cloth slot (unused slots are hidden)
+const clothGeo = new THREE.PlaneGeometry(1, 1, 96, 256);
+const darkMat = new THREE.MeshBasicMaterial({ color: 0x0c0c0e });
+const rodGeo = new THREE.CylinderGeometry(0.008, 0.008, 1, 12);
+const wireGeo = new THREE.CylinderGeometry(0.0015, 0.0015, 3, 4);
+const cloths = Array.from({ length: MAXC }, (_, c) => {
+  const mesh = new THREE.Mesh(clothGeo, clothMaterial(c));
+  mesh.frustumCulled = false;
+  const rod = new THREE.Mesh(rodGeo, darkMat);
+  rod.rotation.z = Math.PI / 2;
+  const wires = [0, 1].map(() => new THREE.Mesh(wireGeo, darkMat));
+  scene.add(mesh, rod, ...wires);
+  return { mesh, rod, wires };
+});
+
+// ------------------------------------------------------------
+//  Room (floor + back wall)
+// ------------------------------------------------------------
+function roomMaterial(albedo) {
+  return new THREE.ShaderMaterial({
+    uniforms: Object.assign({ uAlbedo: { value: albedo } }, U),
+    vertexShader: /* glsl */`
+      varying vec3 vWorld; varying vec3 vN;
+      void main(){
+        vec4 w = modelMatrix * vec4(position, 1.0);
+        vWorld = w.xyz; vN = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * w;
+      }`,
+    fragmentShader: COMMON + /* glsl */`
+      uniform float uAlbedo;
+      varying vec3 vWorld; varying vec3 vN;
+      void main(){
+        vec3 N = normalize(vN);
+        float grain = 1.0 + 0.06 * vnoise(vWorld * 18.0) + 0.04 * vnoise(vWorld * 3.0);
+        vec3 alb = vec3(uAlbedo) * grain;
+        vec3 col = vec3(0.0);
+        for (int i = 0; i < NL; i++) {
+          vec3 l;
+          vec3 E = spotE(vWorld, uLPos[i], uLDir[i], uLCol[i], uLCosO[i], uLCosI[i], l);
+          float pass = clothPass(vWorld, uLPos[i], -1.0);
+          col += alb * E * max(dot(N, l), 0.0) * pass;
+          vec2 r = vWorld.xz - uLPos[i].xz;
+          float rr = dot(r, r);
+          col += alb * uLCol[i] * (0.05*exp(-rr*60.0) + 0.006*exp(-rr*4.0)) * max(N.y, 0.0);
+        }
+        // each lit cloth acts as a soft secondary source
+        for (int j = 0; j < MAXC; j++) {
+          if (j >= uCount) break;
+          vec3 cc = vec3(uCloth[j].x, uTop - uSize.y*0.65, uCloth[j].z);
+          vec3 Ec = vec3(0.0);
+          for (int i = 0; i < NL; i++) { vec3 l2; Ec += spotE(cc, uLPos[i], uLDir[i], uLCol[i], uLCosO[i], uLCosI[i], l2); }
+          vec3 dc = cc - vWorld;
+          float bounce = max(dot(N, normalize(dc)), 0.0) / (dot(dc, dc) + 0.6);
+          col += alb * Ec * 0.05 * bounce * (uSize.x / 0.42);
+        }
+        col += alb * uAmbient * vec3(0.75, 0.8, 0.9);
+        float fade = exp(-length(vWorld.xz) * 0.18);
+        gl_FragColor = vec4(toDisplay(col * fade), 1.0);
+      }`,
+  });
+}
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), roomMaterial(0.22));
+floor.rotation.x = -Math.PI / 2;
+scene.add(floor);
+const wall = new THREE.Mesh(new THREE.PlaneGeometry(14, 8), roomMaterial(0.3));
+wall.position.set(0, 4, -1.6);
+scene.add(wall);
+
+// ------------------------------------------------------------
+//  Per-light objects: fixture + hazy beam cone
+// ------------------------------------------------------------
+const coneGeo = new THREE.CylinderGeometry(0.0, 1.0, 1.0, 64, 24, true);
+coneGeo.translate(0, -0.5, 0);            // apex at origin, opening towards -Y
+const bodyGeo = new THREE.CylinderGeometry(0.06, 0.07, 0.09, 24);
+const bodyMat = new THREE.MeshBasicMaterial({ color: 0x141416 });
+const lensGeo = new THREE.CircleGeometry(0.048, 24);
+
+const rigs = LIGHTS.map((_, i) => {
+  const own = {
+    uBPos: { value: new THREE.Vector3() }, uBDir: { value: new THREE.Vector3(0, 1, 0) },
+    uBCol: { value: new THREE.Vector3() }, uLens: { value: new THREE.Vector3() },
+  };
+  const uni = Object.assign({}, U, own);
+
+  const fixture = new THREE.Group();
+  const body = new THREE.Mesh(bodyGeo, bodyMat); body.position.y = 0.045; fixture.add(body);
+  const lens = new THREE.Mesh(lensGeo, new THREE.ShaderMaterial({
+    uniforms: uni,
+    vertexShader: `void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+    fragmentShader: COMMON + `uniform vec3 uLens; void main(){ gl_FragColor = vec4(toDisplay(uLens), 1.0); }`,
+  }));
+  lens.rotation.x = -Math.PI / 2; lens.position.y = 0.091; fixture.add(lens);
+  scene.add(fixture);
+
+  const beam = new THREE.Mesh(coneGeo, new THREE.ShaderMaterial({
+    uniforms: uni,
+    side: THREE.DoubleSide, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */`
+      varying vec3 vWorld; varying vec3 vN;
+      void main(){
+        vec4 w = modelMatrix * vec4(position, 1.0);
+        vWorld = w.xyz;
+        vN = normalize((modelMatrix * vec4(normal, 0.0)).xyz);
+        gl_Position = projectionMatrix * viewMatrix * w;
+      }`,
+    fragmentShader: COMMON + /* glsl */`
+      uniform vec3 uBPos, uBDir, uBCol;
+      varying vec3 vWorld; varying vec3 vN;
+      void main(){
+        vec3 V = normalize(cameraPosition - vWorld);
+        float facing = abs(dot(normalize(vN), V));
+        float a = max(dot(vWorld - uBPos, uBDir), 0.0);
+        float dust = 0.75 + 0.5 * vnoise(vWorld * 5.0 + vec3(0.0, -uTime*0.15, uTime*0.05));
+        float pass = clothPass(vWorld, uBPos, -1.0);
+        float fade = smoothstep(uBeamLen, uBeamLen*0.4, a) * smoothstep(0.0, 0.08, a);
+        float k = uHaze * 0.07 * pow(facing, 2.0) / (a + 0.25) * dust * pass * fade;
+        vec3 c = uBCol * k * uExposure;
+        gl_FragColor = vec4(1.0 - exp(-c), 1.0);
+      }`,
+  }));
+  beam.frustumCulled = false;
+  beam.renderOrder = 10;
+  scene.add(beam);
+  return { own, fixture, beam };
+});
+
+// ------------------------------------------------------------
+//  Parameter -> uniforms
+// ------------------------------------------------------------
+function hsvToRgb(h, s, v) {
+  const f = (n) => { const k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); };
+  return [f(5), f(3), f(1)];
+}
+const srgbToLinear = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+const cssColor = (L) => { const [r, g, b] = hsvToRgb(L.hue, L.sat / 100, 1); return `rgb(${r*255|0},${g*255|0},${b*255|0})`; };
+const UP = new THREE.Vector3(0, 1, 0), DOWN = new THREE.Vector3(0, -1, 0);
+
+function apply() {
+  U.uBounceCol.value.set(0, 0, 0);
+  LIGHTS.forEach((L, i) => {
+    const [r, g, b] = hsvToRgb(L.hue, L.sat / 100, 1);
+    const I = L.on ? 30 * Math.pow(L.power / 100, 2.2) : 0;
+    const col = new THREE.Vector3(srgbToLinear(r), srgbToLinear(g), srgbToLinear(b)).multiplyScalar(I);
+    const pos = new THREE.Vector3(L.x, LIGHT_Y + 0.09, L.z);
+    const dir = new THREE.Vector3(0, L.aimY, 0).sub(pos).normalize();
+    const ang = THREE.MathUtils.degToRad(L.angle);
+
+    U.uLPos.value[i].copy(pos);
+    U.uLDir.value[i].copy(dir);
+    U.uLCol.value[i].copy(col);
+    U.uLCosO.value[i] = Math.cos(ang);
+    U.uLCosI.value[i] = Math.cos(ang * (1 - L.soft * 0.95));
+    U.uBounceCol.value.add(col);
+
+    const rig = rigs[i];
+    rig.own.uBPos.value.copy(pos);
+    rig.own.uBDir.value.copy(dir);
+    rig.own.uBCol.value.copy(col);
+    rig.own.uLens.value.copy(col).multiplyScalar(0.6).addScalar(L.on ? 0.0 : 0.015);
+    rig.fixture.position.set(L.x, 0, L.z);
+    rig.fixture.quaternion.setFromUnitVectors(UP, dir);
+    const len = U.uBeamLen.value, rad = Math.tan(ang) * len;
+    rig.beam.position.copy(pos);
+    rig.beam.quaternion.setFromUnitVectors(DOWN, dir);
+    rig.beam.scale.set(rad, len, rad);
+    rig.beam.visible = L.on && G.haze > 0.001;
+  });
+
+  U.uSize.value.x = G.width;
+  const n = Math.round(G.count), step = G.width + G.gap;
+  U.uCount.value = n;
+  cloths.forEach((c, i) => {
+    const on = i < n;
+    const x = (i - (n - 1) / 2) * step;
+    const z = n > 1 ? (i % 2 ? -0.5 : 0.5) * G.stagger : 0;
+    U.uCloth.value[i].set(x, 0, z, i * 2.37);
+    c.mesh.visible = c.rod.visible = c.wires[0].visible = c.wires[1].visible = on;
+    c.rod.position.set(x, CLOTH_TOP + 0.01, z);
+    c.rod.scale.y = G.width + 0.2;
+    c.wires.forEach((w, k) => w.position.set(x + (k ? 1 : -1) * (G.width / 2 + 0.06), CLOTH_TOP + 1.5, z));
+  });
+
+  U.uWind.value = G.wind;
+  U.uTrans.value = G.trans;
+  U.uHaze.value = G.haze;
+  U.uExposure.value = G.exposure;
+  U.uAmbient.value = G.ambient;
+  updateLightUI();
+}
+
+// ------------------------------------------------------------
+//  UI
+// ------------------------------------------------------------
+const LIGHT_SLIDERS = [
+  ['g-light', 'hue',   '色相',              0, 360, 1,     v => `${v|0}°`, 'hue'],
+  ['g-light', 'sat',   '彩度',              0, 100, 1,     v => `${v|0}%`],
+  ['g-light', 'power', '明るさ（光量）',     0, 100, 1,     v => `${v|0}`],
+  ['g-shape', 'angle', '照射角（半角）',     4, 60, 0.5,    v => `${(+v).toFixed(1)}°`],
+  ['g-shape', 'soft',  'エッジのやわらかさ',  0, 1, 0.01,    v => (+v).toFixed(2)],
+  ['g-shape', 'z',     '前後（−で布の裏）',   -1.2, 1.2, 0.01, v => `${(+v).toFixed(2)} m`],
+  ['g-shape', 'x',     '左右',              -2.0, 2.0, 0.01, v => `${(+v).toFixed(2)} m`],
+  ['g-shape', 'aimY',  '狙う高さ',           0.4, 3.4, 0.01, v => `${(+v).toFixed(2)} m`],
+];
+const GLOBAL_SLIDERS = [
+  ['g-cloth', 'count',    '布の枚数',          1, MAXC, 1,   v => `${v|0} 枚`],
+  ['g-cloth', 'gap',      '布の間隔',          0.0, 1.5, 0.01, v => `${(+v).toFixed(2)} m`],
+  ['g-cloth', 'stagger',  '前後の互い違い',     0.0, 1.2, 0.01, v => `${(+v).toFixed(2)} m`],
+  ['g-cloth', 'width',    '布の幅',            0.1, 1.5, 0.01, v => `${(+v).toFixed(2)} m`],
+  ['g-cloth', 'wind',     'ゆらめき',          0, 2, 0.01,  v => (+v).toFixed(2)],
+  ['g-cloth', 'trans',    '布の透過（薄さ）',   0, 1, 0.01,  v => (+v).toFixed(2)],
+  ['g-cloth', 'haze',     '空気の霞（光の筋）', 0, 1, 0.01,  v => (+v).toFixed(2)],
+  ['g-cloth', 'ambient',  '環境光',            0, 0.3, 0.001, v => (+v).toFixed(3)],
+  ['g-cloth', 'exposure', '露出',              0.2, 3, 0.01, v => (+v).toFixed(2)],
+];
+
+function makeSlider([group, key, label, min, max, step, fmt, cls], getObj) {
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.innerHTML = `<div class="top"><span>${label}</span><span class="val"></span></div>
+    <input type="range" min="${min}" max="${max}" step="${step}" ${cls ? `class="${cls}"` : ''}>`;
+  const input = row.querySelector('input'), val = row.querySelector('.val');
+  input.addEventListener('input', () => { getObj()[key] = parseFloat(input.value); apply(); });
+  document.getElementById(group).appendChild(row);
+  return () => { const v = getObj()[key]; input.value = v; val.textContent = fmt(v); };
+}
+const lightRefreshers = LIGHT_SLIDERS.map(s => makeSlider(s, () => LIGHTS[sel]));
+const globalRefreshers = GLOBAL_SLIDERS.map(s => makeSlider(s, () => G));
+
+// light tabs
+const tabsBox = document.getElementById('tabs');
+const tabs = LIGHTS.map((_, i) => {
+  const b = document.createElement('button');
+  b.className = 'tab';
+  b.innerHTML = `<span class="dot"></span>灯 ${i + 1}`;
+  b.onclick = () => { sel = i; updateLightUI(); };
+  tabsBox.appendChild(b);
+  return b;
+});
+const lightOn = document.getElementById('lightOn');
+lightOn.onchange = () => { LIGHTS[sel].on = lightOn.checked; apply(); };
+const swatch = document.getElementById('swatch');
+
+function updateLightUI() {
+  const L = LIGHTS[sel];
+  tabs.forEach((t, i) => {
+    t.classList.toggle('active', i === sel);
+    t.classList.toggle('off', !LIGHTS[i].on);
+    t.querySelector('.dot').style.background = cssColor(LIGHTS[i]);
+  });
+  lightOn.checked = L.on;
+  document.getElementById('lightOnLabel').textContent = `灯 ${sel + 1} を点ける`;
+  swatch.style.background = L.on
+    ? `linear-gradient(to right, #000, ${cssColor(L)} ${Math.max(8, L.power)}%, #fff)`
+    : '#0a0a0c';
+  lightRefreshers.forEach(f => f());
+  globalRefreshers.forEach(f => f());
+}
+
+const COLOR_PRESETS = {
+  '白熱灯': { hue: 30,  sat: 55,  power: 55 },
+  '昼白色': { hue: 40,  sat: 6,   power: 60 },
+  '深い青': { hue: 225, sat: 95,  power: 70 },
+  '赤':     { hue: 0,   sat: 100, power: 65 },
+  '紫':     { hue: 280, sat: 80,  power: 65 },
+  '翠':     { hue: 160, sat: 85,  power: 60 },
+};
+for (const [name, val] of Object.entries(COLOR_PRESETS)) {
+  const b = document.createElement('button');
+  b.textContent = name;
+  b.onclick = () => { Object.assign(LIGHTS[sel], val, { on: true }); apply(); };
+  document.getElementById('presets').appendChild(b);
+}
+
+const LAYOUTS = {
+  '暖・青・桃': [
+    { on: true, hue: 28,  sat: 65, power: 55, angle: 40, soft: 0.5, x: 0.00,  z: 0.30,  aimY: 1.3 },
+    { on: true, hue: 220, sat: 90, power: 45, angle: 32, soft: 0.5, x: -0.40, z: -0.25, aimY: 1.8 },
+    { on: true, hue: 320, sat: 80, power: 35, angle: 26, soft: 0.5, x: 0.45,  z: 0.20,  aimY: 2.2 },
+  ],
+  'RGB 混色': [
+    { on: true, hue: 0,   sat: 100, power: 55, angle: 34, soft: 0.6, x: -0.35, z: 0.25, aimY: 1.6 },
+    { on: true, hue: 120, sat: 100, power: 55, angle: 34, soft: 0.6, x: 0.00,  z: 0.35, aimY: 1.6 },
+    { on: true, hue: 240, sat: 100, power: 55, angle: 34, soft: 0.6, x: 0.35,  z: 0.25, aimY: 1.6 },
+  ],
+  '表と裏': [
+    { on: true, hue: 35,  sat: 40, power: 50, angle: 36, soft: 0.5, x: 0.00, z: 0.35,  aimY: 1.4 },
+    { on: true, hue: 200, sat: 85, power: 60, angle: 36, soft: 0.5, x: 0.00, z: -0.35, aimY: 1.6 },
+    { on: false, hue: 300, sat: 80, power: 40, angle: 26, soft: 0.5, x: 0.40, z: 0.20, aimY: 2.2 },
+  ],
+  '段違い': [
+    { on: true, hue: 15,  sat: 90, power: 50, angle: 14, soft: 0.4, x: 0.10,  z: 0.30, aimY: 0.8 },
+    { on: true, hue: 45,  sat: 70, power: 55, angle: 12, soft: 0.4, x: -0.10, z: 0.30, aimY: 1.8 },
+    { on: true, hue: 200, sat: 60, power: 65, angle: 10, soft: 0.4, x: 0.00,  z: 0.25, aimY: 2.9 },
+  ],
+  '1灯のみ': [
+    { on: true, hue: 30, sat: 55, power: 55, angle: 40, soft: 0.5, x: 0.00, z: 0.30, aimY: 1.3 },
+    { on: false }, { on: false },
+  ],
+};
+for (const [name, arr] of Object.entries(LAYOUTS)) {
+  const b = document.createElement('button');
+  b.textContent = name;
+  b.onclick = () => { arr.forEach((v, i) => Object.assign(LIGHTS[i], v)); apply(); };
+  document.getElementById('layouts').appendChild(b);
+}
+
+const panel = document.getElementById('panel');
+document.getElementById('toggle').onclick = (e) => {
+  panel.classList.toggle('collapsed');
+  e.target.textContent = panel.classList.contains('collapsed') ? '開く' : '閉じる';
+};
+const autoHue = document.getElementById('autoHue');
+
+apply();
+
+// ------------------------------------------------------------
+//  Loop
+// ------------------------------------------------------------
+const clock = new THREE.Clock();
+function frame() {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  U.uTime.value += dt;
+  if (autoHue.checked) {
+    LIGHTS.forEach(L => { if (L.on) L.hue = (L.hue + dt * 18) % 360; });
+    apply();
+  }
+  controls.update();
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+frame();
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
