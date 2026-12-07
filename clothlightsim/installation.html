@@ -1,0 +1,1046 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cloth Forest Simulator</title>
+<style>
+  :root {
+    --panel-bg: rgba(14, 14, 18, 0.86);
+    --panel-border: rgba(255, 255, 255, 0.08);
+    --text: #e8e6e3;
+    --muted: #8d8a86;
+    --accent: #f0b070;
+  }
+  html, body { margin: 0; height: 100%; background: #040405; color: var(--text);
+    font-family: "Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", system-ui, sans-serif; overflow: hidden; }
+  canvas#gl { display: block; touch-action: none; }
+  #panel {
+    position: fixed; top: 12px; right: 12px; width: 300px; max-height: calc(100% - 24px);
+    overflow-y: auto; background: var(--panel-bg); border: 1px solid var(--panel-border);
+    border-radius: 12px; padding: 12px 14px 14px; box-sizing: border-box;
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); font-size: 12px;
+  }
+  #panel.collapsed .body { display: none; }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .head h1 { font-size: 13px; font-weight: 600; margin: 0; letter-spacing: .04em; }
+  .btn { background: rgba(255,255,255,.04); border: 1px solid var(--panel-border); color: var(--text);
+    border-radius: 6px; padding: 4px 8px; cursor: pointer; font-size: 11px; font-family: inherit; }
+  .btn:hover { background: rgba(255,255,255,.1); }
+  .btn.on { border-color: rgba(240,176,112,.7); color: var(--accent); }
+  .btns { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0; }
+  .btns .btn { flex: 1 1 auto; }
+  details { border-top: 1px solid var(--panel-border); margin-top: 10px; padding-top: 8px; }
+  summary { cursor: pointer; color: var(--muted); font-size: 11px; letter-spacing: .1em; list-style: none; }
+  summary::before { content: "▸ "; }
+  details[open] summary::before { content: "▾ "; }
+  .row { margin: 7px 0; }
+  .row .top { display: flex; justify-content: space-between; margin-bottom: 2px; }
+  .row .val { color: var(--muted); font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; accent-color: var(--accent); margin: 0; }
+  input.hue { -webkit-appearance: none; appearance: none; height: 8px; border-radius: 4px;
+    background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); }
+  input.hue::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%;
+    background: #fff; border: 2px solid #222; cursor: pointer; }
+  input.hue::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: #fff; border: 2px solid #222; }
+  .check { display: flex; align-items: center; gap: 8px; margin: 6px 0; cursor: pointer; }
+  .note { color: var(--muted); font-size: 10.5px; line-height: 1.5; margin: 4px 0; }
+  #map { width: 100%; aspect-ratio: 1; display: block; border-radius: 8px; background: #08080a;
+    border: 1px solid var(--panel-border); cursor: crosshair; touch-action: none; margin-top: 6px; }
+  .stat { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; margin-top: 6px; }
+  #hud { position: fixed; left: 14px; bottom: 12px; color: var(--muted); font-size: 11px; pointer-events: none; line-height: 1.6; }
+  #err { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 24px; }
+  @media (max-width: 640px) {
+    #panel { left: 12px; right: 12px; width: auto; top: auto; bottom: 12px; max-height: 55%; }
+    #hud { display: none; }
+  }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="err">このシミュレータには WebGL2 対応のブラウザが必要です。</div>
+
+<div id="panel">
+  <div class="head">
+    <h1>布の森と光のシミュレータ</h1>
+    <button class="btn" id="toggle">閉じる</button>
+  </div>
+  <div class="body">
+    <div class="btns" id="viewBtns"></div>
+    <div class="btns" id="qualityBtns"></div>
+    <div class="stat"><span id="stats"></span><span id="fps"></span></div>
+
+    <details open>
+      <summary>ライトの選択</summary>
+      <canvas id="map"></canvas>
+      <div class="note">クリックで選択、ドラッグで範囲選択、Shift で追加。何も選んでいないときは全灯が対象になります。</div>
+      <div class="btns" id="selBtns"></div>
+      <div class="stat"><span id="selInfo"></span></div>
+    </details>
+
+    <details open>
+      <summary>選択中のライト</summary>
+      <label class="check"><input type="checkbox" id="lightOn"> 点灯</label>
+      <div id="g-light"></div>
+      <div class="note">一括で色を付ける（対象のライトに）</div>
+      <div class="btns" id="colorBtns"></div>
+    </details>
+
+    <details open>
+      <summary>演出（時間変化）</summary>
+      <div class="btns" id="fxBtns"></div>
+      <div id="g-fx"></div>
+    </details>
+
+    <details>
+      <summary>ライトの配置</summary>
+      <div id="g-layout"></div>
+      <div class="btns"><button class="btn" id="relayout">この条件で配置し直す</button></div>
+      <div class="note">配置し直すと、各ライトの色や角度は初期値に戻ります。</div>
+    </details>
+
+    <details>
+      <summary>布</summary>
+      <div id="g-cloth"></div>
+      <label class="check"><input type="checkbox" id="push" checked> 歩いて通ると布が押しのけられる</label>
+      <label class="check"><input type="checkbox" id="cut" checked> 俯瞰時は手前半分を外して断面を見せる</label>
+    </details>
+
+    <details>
+      <summary>空間</summary>
+      <div id="g-env"></div>
+    </details>
+  </div>
+</div>
+<div id="hud"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+// ============================================================
+//  State
+// ============================================================
+const MAXL = 256;        // max lights (light data texture width)
+const GRID_N = 32;       // light culling grid (cells per side)
+const GRID_W = 16;       // texels per cell (x4 = 64 light slots)
+
+const ROOM = { size: 12, ceil: 4.0 };
+const CLOTH = {
+  width: 0.12, pitchR: 0.20, gapT: 0.06, rStart: 0.35,
+  tunR: 3.4, tunW: 1.5, tunH: 2.5, floorGap: 0.03,
+  orient: 0, wind: 0.7, trans: 0.55,
+};
+const LAYOUT = { count: 120, rings: 7, rIn: 0.0, rOut: 5.6, drop: 0.15 };
+const FX = { mode: 'none', speed: 1.0, strength: 0.85 };
+const ENV = { haze: 0.35, exposure: 1.0, ambient: 0.015 };
+const QUALITY = {
+  low:  { label: '軽量', pr: 0.75, occ: 3, hazeScale: 0.25, hazeSteps: 14, segs: 24 },
+  mid:  { label: '標準', pr: 1.0,  occ: 5, hazeScale: 0.5,  hazeSteps: 22, segs: 40 },
+  high: { label: '高画質', pr: 1.5, occ: 8, hazeScale: 0.5, hazeSteps: 36, segs: 64 },
+};
+let quality = 'mid';
+let viewMode = 'walk';
+let lights = [];
+let selected = new Set();
+let lightsDirty = true, gridDirty = true, stripsDirty = true;
+
+// ============================================================
+//  Renderer
+// ============================================================
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+if (!renderer.capabilities.isWebGL2) document.getElementById('err').style.display = 'flex';
+renderer.setClearColor(0x020203);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(60, 1, 0.05, 80);
+camera.rotation.order = 'YXZ';
+const orbit = new THREE.OrbitControls(camera, canvas);
+orbit.enableDamping = true;
+orbit.enabled = false;
+
+// ============================================================
+//  Shared uniforms
+// ============================================================
+const lightData = new Float32Array(MAXL * 3 * 4);
+const lightTex = new THREE.DataTexture(lightData, MAXL, 3, THREE.RGBAFormat, THREE.FloatType);
+lightTex.minFilter = lightTex.magFilter = THREE.NearestFilter;
+const gridData = new Float32Array(GRID_W * GRID_N * GRID_N * 4).fill(-1);
+const gridTex = new THREE.DataTexture(gridData, GRID_W, GRID_N * GRID_N, THREE.RGBAFormat, THREE.FloatType);
+gridTex.minFilter = gridTex.magFilter = THREE.NearestFilter;
+
+const U = {
+  uLightTex: { value: lightTex }, uGridTex: { value: gridTex },
+  uGridN: { value: GRID_N }, uRoomHalf: { value: ROOM.size / 2 },
+  uCeil: { value: ROOM.ceil }, uTop: { value: ROOM.ceil - 0.03 },
+  uTunR: { value: CLOTH.tunR }, uTunW: { value: CLOTH.tunW }, uTunH: { value: CLOTH.tunH },
+  uFloorGap: { value: CLOTH.floorGap }, uRStart: { value: CLOTH.rStart }, uSigma: { value: 2.0 },
+  uTime: { value: 0 }, uWind: { value: CLOTH.wind }, uTrans: { value: CLOTH.trans },
+  uExposure: { value: ENV.exposure }, uAmbient: { value: ENV.ambient },
+  uFill: { value: new THREE.Vector3() }, uOccSteps: { value: 5 },
+  uStripW: { value: CLOTH.width }, uCamPos: { value: new THREE.Vector3() }, uPush: { value: 1 }, uCut: { value: 0 },
+};
+
+// ============================================================
+//  GLSL
+// ============================================================
+const COMMON = /* glsl */`
+#define GRIDW ${GRID_W}
+uniform sampler2D uLightTex, uGridTex;
+uniform float uGridN, uRoomHalf, uCeil, uTop;
+uniform float uTunR, uTunW, uTunH, uFloorGap, uRStart, uSigma;
+uniform float uTime, uWind, uTrans, uExposure, uAmbient;
+uniform vec3 uFill;
+uniform int uOccSteps;
+
+float hash12(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+float hash(vec3 p){ p = fract(p*0.3183099 + vec3(0.11,0.17,0.13)); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
+float vnoise(vec3 x){
+  vec3 i = floor(x); vec3 f = fract(x); f = f*f*(3.0-2.0*f);
+  return mix(mix(mix(hash(i),             hash(i+vec3(1,0,0)), f.x),
+                 mix(hash(i+vec3(0,1,0)), hash(i+vec3(1,1,0)), f.x), f.y),
+             mix(mix(hash(i+vec3(0,0,1)), hash(i+vec3(1,0,1)), f.x),
+                 mix(hash(i+vec3(0,1,1)), hash(i+vec3(1,1,1)), f.x), f.y), f.z) * 2.0 - 1.0;
+}
+
+// Height of the strip hems at radius r: long (to the floor) at the center and
+// near the walls, rising as a half-ellipse to form the ring tunnel in between.
+float clothBottom(float r){
+  float u = (r - uTunR) / max(uTunW, 1e-3);
+  float a = abs(u) < 1.0 ? uTunH * sqrt(1.0 - u*u) : 0.0;
+  return max(a, uFloorGap);
+}
+float inForest(vec3 Q){
+  float r = length(Q.xz);
+  if (r < uRStart) return 0.0;
+  if (abs(Q.x) > uRoomHalf - 0.15 || abs(Q.z) > uRoomHalf - 0.15) return 0.0;
+  if (Q.y > uTop || Q.y < clothBottom(r)) return 0.0;
+  return 1.0;
+}
+// Light transmittance from P to L through the strip forest. The strips are
+// vertical, so only horizontal travel inside the forest attenuates the light:
+// light from straight above slips down between the strips, slanted light dies quickly.
+float occlusion(vec3 P, vec3 L, int steps, float jit){
+  float hl = length(L.xz - P.xz);
+  if (hl < 1e-3 || steps <= 0) return 1.0;
+  float sum = 0.0;
+  for (int i = 0; i < 16; i++){
+    if (i >= steps) break;
+    sum += inForest(mix(P, L, (float(i) + jit) / float(steps)));
+  }
+  return exp(-uSigma * hl * sum / float(steps));
+}
+int gridRow(vec2 xz){
+  vec2 g = floor((xz + uRoomHalf) / (2.0*uRoomHalf) * uGridN);
+  g = clamp(g, 0.0, uGridN - 1.0);
+  return int(g.y * uGridN + g.x);
+}
+
+// Sum of all spot lights reaching P. trans > 0 → thin two-sided cloth.
+vec3 shadeLights(vec3 P, vec3 N, vec3 V, float trans, float jit){
+  vec3 sum = vec3(0.0);
+  int row = gridRow(P.xz);
+  float NdV = max(dot(N, V), 0.0);
+  for (int k = 0; k < GRIDW; k++){
+    vec4 ids = texelFetch(uGridTex, ivec2(k, row), 0);
+    if (ids.x < 0.0) break;
+    for (int c = 0; c < 4; c++){
+      float fid = ids[c];
+      if (fid < 0.0) break;
+      int id = int(fid);
+      vec4 A = texelFetch(uLightTex, ivec2(id, 0), 0);
+      vec4 B = texelFetch(uLightTex, ivec2(id, 1), 0);
+      vec4 C = texelFetch(uLightTex, ivec2(id, 2), 0);
+      vec3 L = A.xyz - P;
+      float d2 = dot(L, L);
+      vec3 l = L * inversesqrt(d2);
+      float cs = dot(-l, B.xyz);
+      if (cs <= A.w || C.w < 0.5) continue;
+      vec3 E = C.rgb * smoothstep(A.w, B.w, cs) / (d2 + 0.05);
+      float NdL = dot(N, l);
+      float f;
+      if (trans > 0.0) {
+        float refl = max((NdL + 0.15) / 1.15, 0.0) * (1.0 - 0.6*trans);
+        float fwd = pow(max(dot(V, -l), 0.0), 6.0);
+        float tr = max(-NdL, 0.0) * trans * (0.8 + 1.2*fwd);
+        float sheen = pow(1.0 - NdV, 4.0) * 0.3 * max(NdL + 0.2, 0.0);
+        f = refl + tr + sheen;
+      } else {
+        f = max(NdL, 0.0);
+      }
+      if (f <= 0.0) continue;
+      sum += E * f * occlusion(P, A.xyz, uOccSteps, jit);
+    }
+  }
+  return sum;
+}
+
+vec3 aces(vec3 x){
+  const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
+  return clamp((x*(a*x + b)) / (x*(c*x + d) + e), 0.0, 1.0);
+}
+vec3 toDisplay(vec3 hdr){ return pow(aces(hdr * uExposure), vec3(1.0/2.2)); }
+`;
+
+// ---------- strips (instanced) ----------
+const STRIP_VS = COMMON + /* glsl */`
+attribute vec4 aStrip;          // x, z, facing angle, phase
+uniform float uStripW, uPush, uCut;
+uniform vec3 uCamPos;
+varying vec3 vWorld; varying vec3 vNormal; varying float vPhase;
+
+vec3 stripPos(vec2 uv){
+  vec2 c = aStrip.xy;
+  float bottom = clothBottom(length(c));
+  float s = 1.0 - uv.y;                       // 0 top .. 1 hem
+  float y = mix(uTop, bottom, s);
+  float drop = uTop - y;                      // metres below the ceiling
+  float amp = pow(drop / 3.0, 1.3) * uWind;
+  float t = uTime, ph = aStrip.w;
+  // a slowly drifting air current shared by neighbours (keeps strips from crossing)
+  vec2 air = vec2(vnoise(vec3(c*0.35, t*0.12 - drop*0.08)),
+                  vnoise(vec3(c*0.35 + 17.3, t*0.12 - drop*0.08)));
+  vec2 own = vec2(sin(t*0.9 + ph - drop*1.3), cos(t*0.7 + ph*1.7 - drop*1.1));
+  vec2 disp = (air*0.10 + own*0.022) * amp;
+  float ang = aStrip.z + (sin(t*0.5 + ph*2.3 - drop*0.9)*0.35 + air.x*0.6) * amp;
+  vec2 tng = vec2(cos(ang), sin(ang));
+  vec2 nrm = vec2(-tng.y, tng.x);
+  float lx = (uv.x - 0.5) * uStripW;
+  float cup = 4.0*(uv.x - 0.5)*(uv.x - 0.5) * uStripW * 0.12;
+  vec2 xz = c + tng*lx + nrm*cup + disp;
+  if (uPush > 0.5) {                          // a walking person brushes strips aside
+    vec2 dp = xz - uCamPos.xz;
+    float dist = length(dp);
+    float rad = 0.45;
+    if (dist < rad) {
+      float k = (rad - dist) / rad;
+      xz += dp / max(dist, 1e-3) * k * 0.38 * smoothstep(2.05, 1.2, y) * smoothstep(0.0, 0.6, drop);
+    }
+  }
+  return vec3(xz.x, y, xz.y);
+}
+void main(){
+  if (uCut > 0.5 && aStrip.y > 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }  // cut-away half
+  vec3 p = stripPos(uv);
+  vec3 T = stripPos(uv + vec2(0.02, 0.0)) - p;
+  vec3 B = stripPos(uv + vec2(0.0, 0.01)) - p;
+  vNormal = normalize(cross(T, B));
+  vWorld = p; vPhase = aStrip.w;
+  gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+}`;
+const stripMat = new THREE.ShaderMaterial({
+  uniforms: U, side: THREE.DoubleSide, vertexShader: STRIP_VS,
+  fragmentShader: COMMON + /* glsl */`
+    varying vec3 vWorld; varying vec3 vNormal; varying float vPhase;
+    void main(){
+      vec3 N = normalize(vNormal);
+      if (!gl_FrontFacing) N = -N;
+      vec3 V = normalize(cameraPosition - vWorld);
+      float jit = hash12(gl_FragCoord.xy);
+      vec3 alb = vec3(0.93, 0.92, 0.89) * (0.95 + 0.05*fract(vPhase*7.31));
+      vec3 col = alb * shadeLights(vWorld, N, V, uTrans, jit);
+      float deep = 0.55 + 0.45 * smoothstep(0.0, 2.0, uTop - vWorld.y);
+      col += alb * (uFill * deep + uAmbient * vec3(0.75, 0.8, 0.9));
+      gl_FragColor = vec4(toDisplay(col), 1.0);
+    }`,
+});
+const stripDepthMat = new THREE.ShaderMaterial({
+  uniforms: U, side: THREE.DoubleSide, vertexShader: STRIP_VS,
+  fragmentShader: `void main(){ gl_FragColor = vec4(0.0); }`,
+});
+const strips = new THREE.Mesh(new THREE.BufferGeometry(), stripMat);
+strips.frustumCulled = false;
+scene.add(strips);
+
+// ---------- room ----------
+function roomMat(albedo, fillK) {
+  return new THREE.ShaderMaterial({
+    uniforms: Object.assign({ uAlbedo: { value: albedo }, uFillK: { value: fillK } }, U),
+    vertexShader: /* glsl */`
+      varying vec3 vWorld; varying vec3 vN;
+      void main(){
+        vec4 w = modelMatrix * vec4(position, 1.0);
+        vWorld = w.xyz; vN = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * w;
+      }`,
+    fragmentShader: COMMON + /* glsl */`
+      uniform float uAlbedo, uFillK;
+      varying vec3 vWorld; varying vec3 vN;
+      void main(){
+        vec3 N = normalize(vN);
+        vec3 V = normalize(cameraPosition - vWorld);
+        float grain = 1.0 + 0.06*vnoise(vWorld*18.0) + 0.04*vnoise(vWorld*3.0);
+        vec3 alb = vec3(uAlbedo) * grain;
+        float jit = hash12(gl_FragCoord.xy);
+        vec3 col = alb * shadeLights(vWorld, N, V, 0.0, jit);
+        col += alb * (uFill * uFillK + uAmbient * vec3(0.75, 0.8, 0.9));
+        gl_FragColor = vec4(toDisplay(col), 1.0);
+      }`,
+  });
+}
+const unitPlane = new THREE.PlaneGeometry(1, 1);
+const floorM = new THREE.Mesh(unitPlane, roomMat(0.22, 1.0));
+floorM.rotation.x = -Math.PI / 2;
+const ceilM = new THREE.Mesh(unitPlane, roomMat(0.18, 0.5));
+ceilM.rotation.x = Math.PI / 2;
+const walls = [0, Math.PI, Math.PI / 2, -Math.PI / 2].map(ry => {
+  const m = new THREE.Mesh(unitPlane, roomMat(0.28, 0.8));
+  m.rotation.y = ry; return m;
+});
+scene.add(floorM, ceilM, ...walls);
+const roomMeshes = [floorM, ceilM, ...walls];
+
+// ---------- fixtures ----------
+const bodyGeo = new THREE.CylinderGeometry(0.045, 0.055, 0.1, 16);
+const lensGeo = new THREE.CircleGeometry(0.04, 16);
+lensGeo.rotateX(Math.PI / 2); lensGeo.translate(0, -0.0505, 0);
+const bodies = new THREE.InstancedMesh(bodyGeo, new THREE.MeshBasicMaterial({ color: 0x111113 }), MAXL);
+const lenses = new THREE.InstancedMesh(lensGeo, new THREE.MeshBasicMaterial({ color: 0xffffff }), MAXL);
+lenses.setColorAt(0, new THREE.Color());
+bodies.frustumCulled = lenses.frustumCulled = false;
+scene.add(bodies, lenses);
+
+// ---------- haze (volumetric, reduced resolution) ----------
+const quadGeo = new THREE.PlaneGeometry(2, 2);
+const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+let depthRT = null, hazeRT = null;
+const hazeU = Object.assign({
+  uDepth: { value: null }, uInvVP: { value: new THREE.Matrix4() }, uEye: { value: new THREE.Vector3() },
+  uHaze: { value: ENV.haze }, uHazeSteps: { value: 22 },
+}, U);
+const hazeMat = new THREE.ShaderMaterial({
+  uniforms: hazeU, depthTest: false, depthWrite: false,
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: COMMON + /* glsl */`
+    uniform sampler2D uDepth; uniform mat4 uInvVP; uniform vec3 uEye;
+    uniform float uHaze; uniform int uHazeSteps;
+    varying vec2 vUv;
+    void main(){
+      float d = texture2D(uDepth, vUv).x;
+      vec4 w = uInvVP * vec4(vUv*2.0 - 1.0, d*2.0 - 1.0, 1.0);
+      w /= w.w;
+      vec3 rd = w.xyz - uEye;
+      float tMax = min(length(rd), 40.0);
+      rd = normalize(rd);
+      float jit = hash12(gl_FragCoord.xy);
+      float dt = tMax / float(uHazeSteps);
+      const float g = 0.35;
+      vec3 acc = vec3(0.0);
+      for (int i = 0; i < 64; i++){
+        if (i >= uHazeSteps) break;
+        vec3 Q = uEye + rd * (float(i) + jit) * dt;
+        if (Q.y < 0.0 || Q.y > uCeil || abs(Q.x) > uRoomHalf || abs(Q.z) > uRoomHalf) continue;
+        int row = gridRow(Q.xz);
+        for (int k = 0; k < GRIDW; k++){
+          vec4 ids = texelFetch(uGridTex, ivec2(k, row), 0);
+          if (ids.x < 0.0) break;
+          for (int c = 0; c < 4; c++){
+            float fid = ids[c];
+            if (fid < 0.0) break;
+            int id = int(fid);
+            vec4 A = texelFetch(uLightTex, ivec2(id, 0), 0);
+            vec4 B = texelFetch(uLightTex, ivec2(id, 1), 0);
+            vec4 C = texelFetch(uLightTex, ivec2(id, 2), 0);
+            vec3 L = A.xyz - Q;
+            float d2 = dot(L, L);
+            vec3 l = L * inversesqrt(d2);
+            float cs = dot(-l, B.xyz);
+            if (cs <= A.w || C.w < 0.5) continue;
+            float cosT = dot(rd, l);
+            float phase = (1.0 - g*g) / pow(1.0 + g*g - 2.0*g*cosT, 1.5);
+            acc += C.rgb * smoothstep(A.w, B.w, cs) / (d2 + 0.08) * phase * occlusion(Q, A.xyz, 2, jit);
+          }
+        }
+      }
+      gl_FragColor = vec4(acc * dt * uHaze * 0.02, 1.0);
+    }`,
+});
+const hazeScene = new THREE.Scene();
+hazeScene.add(new THREE.Mesh(quadGeo, hazeMat));
+const compMat = new THREE.ShaderMaterial({
+  uniforms: { uHazeTex: { value: null }, uExposure: U.uExposure },
+  depthTest: false, depthWrite: false, transparent: true, blending: THREE.AdditiveBlending,
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: `uniform sampler2D uHazeTex; uniform float uExposure; varying vec2 vUv;
+    void main(){ vec3 h = texture2D(uHazeTex, vUv).rgb * uExposure;
+      gl_FragColor = vec4(pow(1.0 - exp(-h), vec3(0.8)), 1.0); }`,
+});
+const compScene = new THREE.Scene();
+compScene.add(new THREE.Mesh(quadGeo, compMat));
+const depthBasic = new THREE.MeshBasicMaterial();
+
+// ============================================================
+//  Builders
+// ============================================================
+function rebuildRoom() {
+  const S = ROOM.size, H = ROOM.ceil, h = S / 2;
+  floorM.scale.set(S, S, 1); floorM.position.set(0, 0, 0);
+  ceilM.scale.set(S, S, 1); ceilM.position.set(0, H, 0);
+  const wp = [[0, -h], [0, h], [-h, 0], [h, 0]];
+  walls.forEach((w, i) => { w.scale.set(S, H, 1); w.position.set(wp[i][0], H / 2, wp[i][1]); });
+  U.uRoomHalf.value = h; U.uCeil.value = H; U.uTop.value = H - 0.03;
+}
+
+let stripCount = 0, stripPositions = [];
+function rebuildStrips() {
+  const C = CLOTH, h = ROOM.size / 2 - 0.15, along = C.width + C.gapT;
+  const data = [];
+  stripPositions = [];
+  let ring = 0;
+  for (let r = C.rStart + C.pitchR * 0.5; r < h * Math.SQRT2; r += C.pitchR, ring++) {
+    const n = Math.floor((2 * Math.PI * r) / along);
+    if (n < 1) continue;
+    const off = (ring * 0.618) % 1 * (2 * Math.PI / n);
+    for (let j = 0; j < n; j++) {
+      const th = off + (j / n) * Math.PI * 2;
+      const x = r * Math.cos(th), z = r * Math.sin(th);
+      if (Math.abs(x) > h || Math.abs(z) > h) continue;
+      const facing = th + Math.PI / 2 + THREE.MathUtils.degToRad(C.orient);
+      data.push(x, z, facing, Math.random() * 100);
+      stripPositions.push(x, z, facing);
+    }
+  }
+  stripCount = data.length / 4;
+  const base = new THREE.PlaneGeometry(1, 1, 2, QUALITY[quality].segs);
+  const geo = new THREE.InstancedBufferGeometry();
+  geo.setIndex(base.index);
+  geo.setAttribute('position', base.attributes.position);
+  geo.setAttribute('uv', base.attributes.uv);
+  geo.setAttribute('aStrip', new THREE.InstancedBufferAttribute(new Float32Array(data), 4));
+  geo.instanceCount = stripCount;
+  strips.geometry.dispose();
+  strips.geometry = geo;
+  U.uStripW.value = C.width;
+  updateSigma();
+  mapDirtyStatic = true;
+  updateStats();
+}
+function updateSigma() {
+  // expected strip crossings per metre of horizontal travel × optical depth per crossing
+  const density = 1 / (CLOTH.pitchR * (CLOTH.width + CLOTH.gapT));
+  const crossings = density * CLOTH.width * 2 / Math.PI;
+  const passFrac = 0.12 + 0.5 * CLOTH.trans;
+  U.uSigma.value = crossings * -Math.log(passFrac);
+}
+
+function layoutLights() {
+  const L = LAYOUT, n = Math.min(MAXL, Math.round(L.count));
+  const rings = Math.max(1, Math.round(L.rings));
+  const radii = [];
+  for (let k = 0; k < rings; k++) radii.push(rings === 1 ? (L.rIn + L.rOut) / 2 : L.rIn + (L.rOut - L.rIn) * k / (rings - 1));
+  // distribute proportional to circumference (a light at r≈0 counts as 1)
+  const weights = radii.map(r => Math.max(r, 0.01));
+  const wsum = weights.reduce((a, b) => a + b, 0);
+  let counts = radii.map((r, k) => r < 0.05 ? 1 : Math.max(1, Math.round(n * weights[k] / wsum)));
+  let diff = n - counts.reduce((a, b) => a + b, 0);
+  const adjustable = radii.map((r, k) => k).filter(k => radii[k] >= 0.05).reverse();
+  for (let guard = 0; diff !== 0 && adjustable.length && guard < 10000; guard++) {
+    const k = adjustable[guard % adjustable.length];
+    if (diff > 0) { counts[k]++; diff--; } else if (counts[k] > 1) { counts[k]--; diff++; }
+  }
+  lights = [];
+  radii.forEach((r, k) => {
+    const c = counts[k];
+    for (let j = 0; j < c; j++) {
+      const th = (j + (k % 2) * 0.5) / c * Math.PI * 2;
+      const t = rings > 1 ? k / (rings - 1) : 0;
+      lights.push({
+        ring: k, r, th, x: r * Math.cos(th), z: r * Math.sin(th),
+        on: true, hue: 30 + t * 230, sat: 30 + t * 45, power: 50,
+        angle: 20, tilt: 0, tiltDir: 0,
+      });
+    }
+  });
+  selected.clear();
+  lightsDirty = gridDirty = true;
+  updateStats();
+  refreshLightUI();
+}
+
+const _q = new THREE.Quaternion(), _m = new THREE.Matrix4(), _s = new THREE.Vector3(1, 1, 1);
+const DOWN = new THREE.Vector3(0, -1, 0);
+function lightDir(L) {
+  const tilt = THREE.MathUtils.degToRad(L.tilt);
+  const az = L.th + THREE.MathUtils.degToRad(L.tiltDir);
+  return new THREE.Vector3(Math.sin(tilt) * Math.cos(az), -Math.cos(tilt), Math.sin(tilt) * Math.sin(az));
+}
+
+function rebuildGrid() {
+  const N = GRID_N, half = ROOM.size / 2, cell = ROOM.size / N, cellR = cell * 0.75;
+  const ly = ROOM.ceil - LAYOUT.drop;
+  const foot = lights.map(L => {
+    if (!L.on) return null;
+    const d = lightDir(L);
+    const u = new THREE.Vector3(1, 0, 0).cross(d); if (u.lengthSq() < 1e-4) u.set(0, 0, 1); u.normalize();
+    const v = d.clone().cross(u).normalize();
+    const ang = THREE.MathUtils.degToRad(L.angle);
+    const pts = [[L.x, L.z]];
+    for (let i = 0; i < 12; i++) {
+      const ph = i / 12 * Math.PI * 2;
+      const ray = d.clone().multiplyScalar(Math.cos(ang))
+        .add(u.clone().multiplyScalar(Math.cos(ph) * Math.sin(ang)))
+        .add(v.clone().multiplyScalar(Math.sin(ph) * Math.sin(ang)));
+      const t = ray.y < -0.05 ? Math.min(ly / -ray.y, ROOM.size * 2) : ROOM.size * 2;
+      pts.push([L.x + ray.x * t, L.z + ray.z * t]);
+    }
+    let cx = 0, cz = 0; pts.forEach(p => { cx += p[0]; cz += p[1]; }); cx /= pts.length; cz /= pts.length;
+    let rad = 0; pts.forEach(p => { rad = Math.max(rad, Math.hypot(p[0] - cx, p[1] - cz)); });
+    return { cx, cz, rad };
+  });
+  gridData.fill(-1);
+  let overflow = 0;
+  for (let gz = 0; gz < N; gz++) for (let gx = 0; gx < N; gx++) {
+    const px = -half + (gx + 0.5) * cell, pz = -half + (gz + 0.5) * cell;
+    const hits = [];
+    foot.forEach((f, i) => {
+      if (!f) return;
+      const dd = Math.hypot(px - f.cx, pz - f.cz);
+      if (dd < f.rad + cellR) hits.push([dd - f.rad, i]);
+    });
+    if (hits.length > GRID_W * 4) { overflow++; hits.sort((a, b) => a[0] - b[0]); hits.length = GRID_W * 4; }
+    const row = gz * N + gx;
+    hits.forEach(([, i], k) => { gridData[(row * GRID_W) * 4 + k] = i; });
+  }
+  gridTex.needsUpdate = true;
+  gridDirty = false;
+  document.getElementById('hud').dataset.overflow = overflow;
+}
+
+// ============================================================
+//  Lights → texture (with time-based effects)
+// ============================================================
+function hsvToRgb(h, s, v) {
+  h = ((h % 360) + 360) % 360;
+  const f = (n) => { const k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); };
+  return [f(5), f(3), f(1)];
+}
+const srgbToLinear = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+const powerToI = (p) => 30 * Math.pow(p / 100, 2.2);
+
+const FX_MODES = {
+  none:    { label: '静止' },
+  ripple:  { label: '波紋' },
+  rotate:  { label: '回転する虹' },
+  chase:   { label: '渦' },
+  breath:  { label: '呼吸' },
+  twinkle: { label: 'きらめき' },
+  huewave: { label: '色の波' },
+};
+function fxApply(L, i, t) {
+  const k = FX.strength, sp = FX.speed;
+  let f = 1, dh = 0, sat = L.sat;
+  switch (FX.mode) {
+    case 'ripple':  f = 0.08 + 0.92 * Math.pow(0.5 + 0.5 * Math.cos(L.r * 1.3 - t * sp * 2.0), 4); break;
+    case 'rotate':  dh = (L.th * 180 / Math.PI) + t * sp * 40; sat = Math.max(sat, 85 * k); break;
+    case 'chase':   f = 0.06 + 0.94 * Math.pow(0.5 + 0.5 * Math.cos(L.th - t * sp * 1.2 + L.r * 0.9), 8); break;
+    case 'breath':  f = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(t * sp * 1.3)); break;
+    case 'twinkle': { const n = Math.sin(i * 12.9898 + Math.floor(t * sp * 4) * 78.233) * 43758.5453;
+                      f = (n - Math.floor(n)) > 0.75 ? 1 : 0.15; break; }
+    case 'huewave': dh = 120 * Math.sin(L.r * 0.8 - t * sp * 1.2); sat = Math.max(sat, 70 * k); break;
+  }
+  return { f: 1 + (f - 1) * k, hue: L.hue + dh * k, sat };
+}
+
+let fillSum = new THREE.Vector3();
+function writeLights(t) {
+  const ly = ROOM.ceil - LAYOUT.drop;
+  const area = ROOM.size * ROOM.size;
+  fillSum.set(0, 0, 0);
+  const col = new THREE.Color();
+  lights.forEach((L, i) => {
+    const d = lightDir(L);
+    const ang = THREE.MathUtils.degToRad(L.angle);
+    const e = fxApply(L, i, t);
+    const [r, g, b] = hsvToRgb(e.hue, e.sat / 100, 1);
+    const I = L.on ? powerToI(L.power) * e.f : 0;
+    const o = i * 4;
+    lightData.set([L.x, ly, L.z, Math.cos(ang)], o);
+    lightData.set([d.x, d.y, d.z, Math.cos(ang * 0.55)], MAXL * 4 + o);
+    lightData.set([srgbToLinear(r) * I, srgbToLinear(g) * I, srgbToLinear(b) * I, L.on ? 1 : 0], MAXL * 8 + o);
+    const solid = 2 * Math.PI * (1 - Math.cos(ang));
+    fillSum.x += srgbToLinear(r) * I * solid; fillSum.y += srgbToLinear(g) * I * solid; fillSum.z += srgbToLinear(b) * I * solid;
+    // fixture
+    _q.setFromUnitVectors(DOWN, d);
+    _m.compose(new THREE.Vector3(L.x, ly + 0.05, L.z), _q, _s);
+    bodies.setMatrixAt(i, _m); lenses.setMatrixAt(i, _m);
+    const lv = L.on ? Math.min(1, 0.25 + e.f * L.power / 70) : 0.05;
+    col.setRGB(r * lv + (L.on ? 0 : 0.04), g * lv + (L.on ? 0 : 0.04), b * lv + (L.on ? 0 : 0.04));
+    lenses.setColorAt(i, col);
+    L._disp = L.on ? `rgb(${r * lv * 255 | 0},${g * lv * 255 | 0},${b * lv * 255 | 0})` : null;
+  });
+  for (let i = lights.length; i < MAXL; i++) lightData[MAXL * 8 + i * 4 + 3] = 0;
+  bodies.count = lenses.count = lights.length;
+  bodies.instanceMatrix.needsUpdate = lenses.instanceMatrix.needsUpdate = true;
+  if (lenses.instanceColor) lenses.instanceColor.needsUpdate = true;
+  lightTex.needsUpdate = true;
+  U.uFill.value.copy(fillSum).multiplyScalar(0.025 / area);
+}
+
+// ============================================================
+//  Minimap (top view) + selection
+// ============================================================
+const map = document.getElementById('map');
+const mctx = map.getContext('2d');
+const mapStatic = document.createElement('canvas');
+let mapDirtyStatic = true, dragRect = null;
+function mapSize() {
+  const w = map.clientWidth * devicePixelRatio | 0;
+  if (map.width !== w) { map.width = map.height = w; mapDirtyStatic = true; }
+  return w;
+}
+const toMap = (x, w) => (x / ROOM.size + 0.5) * w;
+const fromMap = (p, w) => (p / w - 0.5) * ROOM.size;
+function drawMapStatic(w) {
+  mapStatic.width = mapStatic.height = w;
+  const c = mapStatic.getContext('2d');
+  c.fillStyle = '#08080a'; c.fillRect(0, 0, w, w);
+  // tunnel band
+  const cx = w / 2, sc = w / ROOM.size;
+  c.fillStyle = 'rgba(90,110,160,0.16)';
+  c.beginPath(); c.arc(cx, cx, (CLOTH.tunR + CLOTH.tunW) * sc, 0, Math.PI * 2);
+  c.arc(cx, cx, Math.max(0, CLOTH.tunR - CLOTH.tunW) * sc, 0, Math.PI * 2, true); c.fill();
+  // strips
+  c.strokeStyle = 'rgba(235,230,220,0.28)'; c.lineWidth = Math.max(1, w / 400);
+  const hw = CLOTH.width / 2 * sc;
+  c.beginPath();
+  for (let i = 0; i < stripPositions.length; i += 3) {
+    const x = toMap(stripPositions[i], w), z = toMap(stripPositions[i + 1], w), a = stripPositions[i + 2];
+    c.moveTo(x - Math.cos(a) * hw, z - Math.sin(a) * hw); c.lineTo(x + Math.cos(a) * hw, z + Math.sin(a) * hw);
+  }
+  c.stroke();
+  c.strokeStyle = 'rgba(255,255,255,0.25)'; c.lineWidth = 1; c.strokeRect(0.5, 0.5, w - 1, w - 1);
+  mapDirtyStatic = false;
+}
+function drawMap() {
+  const w = mapSize();
+  if (mapDirtyStatic) drawMapStatic(w);
+  mctx.drawImage(mapStatic, 0, 0);
+  const rad = Math.max(3, w / 70);
+  lights.forEach((L, i) => {
+    const x = toMap(L.x, w), z = toMap(L.z, w);
+    mctx.beginPath(); mctx.arc(x, z, rad, 0, Math.PI * 2);
+    if (L._disp) { mctx.fillStyle = L._disp; mctx.fill(); }
+    mctx.lineWidth = selected.has(i) ? 2.5 : 1;
+    mctx.strokeStyle = selected.has(i) ? '#ffffff' : 'rgba(255,255,255,0.25)';
+    mctx.stroke();
+  });
+  if (viewMode === 'walk') {      // viewer marker
+    const x = toMap(camera.position.x, w), z = toMap(camera.position.z, w), a = -yaw - Math.PI / 2;
+    mctx.fillStyle = '#f0b070';
+    mctx.beginPath();
+    mctx.moveTo(x + Math.cos(a) * rad * 2.4, z + Math.sin(a) * rad * 2.4);
+    mctx.lineTo(x + Math.cos(a + 2.5) * rad * 1.4, z + Math.sin(a + 2.5) * rad * 1.4);
+    mctx.lineTo(x + Math.cos(a - 2.5) * rad * 1.4, z + Math.sin(a - 2.5) * rad * 1.4);
+    mctx.fill();
+  }
+  if (dragRect) {
+    mctx.strokeStyle = '#f0b070'; mctx.setLineDash([4, 3]); mctx.lineWidth = 1;
+    mctx.strokeRect(dragRect.x0, dragRect.y0, dragRect.x1 - dragRect.x0, dragRect.y1 - dragRect.y0);
+    mctx.setLineDash([]);
+  }
+}
+map.addEventListener('pointerdown', (e) => {
+  const w = map.width, k = w / map.clientWidth;
+  const x = e.offsetX * k, y = e.offsetY * k;
+  dragRect = { x0: x, y0: y, x1: x, y1: y, moved: false, shift: e.shiftKey };
+  map.setPointerCapture(e.pointerId);
+});
+map.addEventListener('pointermove', (e) => {
+  if (!dragRect) return;
+  const k = map.width / map.clientWidth;
+  dragRect.x1 = e.offsetX * k; dragRect.y1 = e.offsetY * k;
+  if (Math.hypot(dragRect.x1 - dragRect.x0, dragRect.y1 - dragRect.y0) > 5) dragRect.moved = true;
+});
+map.addEventListener('pointerup', () => {
+  if (!dragRect) return;
+  const w = map.width, R = dragRect;
+  if (!R.shift) selected.clear();
+  if (R.moved) {
+    const [xa, xb] = [Math.min(R.x0, R.x1), Math.max(R.x0, R.x1)], [ya, yb] = [Math.min(R.y0, R.y1), Math.max(R.y0, R.y1)];
+    lights.forEach((L, i) => {
+      const x = toMap(L.x, w), z = toMap(L.z, w);
+      if (x >= xa && x <= xb && z >= ya && z <= yb) selected.add(i);
+    });
+  } else {
+    let best = -1, bd = Math.max(10, w / 30);
+    lights.forEach((L, i) => { const d = Math.hypot(toMap(L.x, w) - R.x0, toMap(L.z, w) - R.y0); if (d < bd) { bd = d; best = i; } });
+    if (best >= 0) { if (R.shift && selected.has(best)) selected.delete(best); else selected.add(best); }
+  }
+  dragRect = null;
+  refreshLightUI();
+});
+
+// ============================================================
+//  UI
+// ============================================================
+const targets = () => (selected.size ? [...selected] : lights.map((_, i) => i));
+function makeSlider(parent, label, min, max, step, fmt, get, set, cls) {
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.innerHTML = `<div class="top"><span>${label}</span><span class="val"></span></div>
+    <input type="range" min="${min}" max="${max}" step="${step}" ${cls ? `class="${cls}"` : ''}>`;
+  const input = row.querySelector('input'), val = row.querySelector('.val');
+  input.addEventListener('input', () => { const v = parseFloat(input.value); set(v); val.textContent = fmt(v); });
+  document.getElementById(parent).appendChild(row);
+  const refresh = () => { const v = get(); input.value = v; val.textContent = fmt(v); };
+  refresh();
+  return refresh;
+}
+const f2 = v => (+v).toFixed(2), m2 = v => `${(+v).toFixed(2)} m`, deg = v => `${(+v).toFixed(0)}°`;
+
+// selected-light sliders (geometry keys invalidate the culling grid)
+const LIGHT_KEYS = [
+  ['hue', '色相', 0, 360, 1, deg, 'hue'], ['sat', '彩度', 0, 100, 1, v => `${v | 0}%`],
+  ['power', '明るさ', 0, 100, 1, v => `${v | 0}`],
+  ['angle', '照射角（半角）', 3, 60, 0.5, deg, null, true],
+  ['tilt', '傾き', 0, 70, 1, deg, null, true],
+  ['tiltDir', '傾ける向き（0°=外側 180°=中心側）', 0, 359, 1, deg, null, true],
+];
+const lightRefreshers = LIGHT_KEYS.map(([key, label, min, max, step, fmt, cls, geom]) =>
+  makeSlider('g-light', label, min, max, step, fmt,
+    () => { const t = targets(); return t.length ? lights[t[0]][key] : 0; },
+    (v) => { targets().forEach(i => { lights[i][key] = v; }); lightsDirty = true; if (geom) gridDirty = true; },
+    cls));
+const lightOn = document.getElementById('lightOn');
+lightOn.onchange = () => { targets().forEach(i => { lights[i].on = lightOn.checked; }); lightsDirty = gridDirty = true; refreshLightUI(); };
+function refreshLightUI() {
+  lightRefreshers.forEach(f => f());
+  const t = targets();
+  lightOn.checked = t.length ? lights[t[0]].on : false;
+  document.getElementById('selInfo').textContent = selected.size
+    ? `選択中: ${selected.size} 灯` : `未選択（全 ${lights.length} 灯が対象）`;
+}
+
+// selection buttons
+const SEL = {
+  '全選択': () => lights.forEach((_, i) => selected.add(i)),
+  '解除': () => selected.clear(),
+  '同じリング': () => { const rings = new Set([...selected].map(i => lights[i].ring)); lights.forEach((L, i) => { if (rings.has(L.ring)) selected.add(i); }); },
+  '1つおき': () => { const t = targets(); selected.clear(); t.forEach((i, k) => { if (k % 2 === 0) selected.add(i); }); },
+  '反転': () => { const s = new Set(selected); selected.clear(); lights.forEach((_, i) => { if (!s.has(i)) selected.add(i); }); },
+};
+for (const [name, fn] of Object.entries(SEL)) {
+  const b = document.createElement('button'); b.className = 'btn'; b.textContent = name;
+  b.onclick = () => { fn(); refreshLightUI(); };
+  document.getElementById('selBtns').appendChild(b);
+}
+
+// bulk color assignment
+const COLORS = {
+  '白熱灯': (L) => { L.hue = 30; L.sat = 50; },
+  '昼白色': (L) => { L.hue = 40; L.sat = 6; },
+  '深い青': (L) => { L.hue = 225; L.sat = 95; },
+  '赤': (L) => { L.hue = 0; L.sat = 100; },
+  '角度で虹': (L) => { L.hue = L.th * 180 / Math.PI; L.sat = 90; },
+  '中心→外 グラデ': (L) => { const t = L.r / Math.max(LAYOUT.rOut, 0.01); L.hue = 30 + t * 230; L.sat = 30 + t * 50; },
+};
+for (const [name, fn] of Object.entries(COLORS)) {
+  const b = document.createElement('button'); b.className = 'btn'; b.textContent = name;
+  b.onclick = () => { targets().forEach(i => fn(lights[i])); lightsDirty = true; refreshLightUI(); };
+  document.getElementById('colorBtns').appendChild(b);
+}
+
+// effects
+const fxButtons = {};
+for (const [key, m] of Object.entries(FX_MODES)) {
+  const b = document.createElement('button'); b.className = 'btn'; b.textContent = m.label;
+  b.onclick = () => { FX.mode = key; Object.values(fxButtons).forEach(x => x.classList.remove('on')); b.classList.add('on'); lightsDirty = true; };
+  fxButtons[key] = b; document.getElementById('fxBtns').appendChild(b);
+}
+fxButtons.none.classList.add('on');
+makeSlider('g-fx', '速さ', 0.05, 3, 0.01, f2, () => FX.speed, v => { FX.speed = v; });
+makeSlider('g-fx', '強さ', 0, 1, 0.01, f2, () => FX.strength, v => { FX.strength = v; lightsDirty = true; });
+
+// layout
+makeSlider('g-layout', 'ライトの数', 10, MAXL, 1, v => `${v | 0} 灯`, () => LAYOUT.count, v => { LAYOUT.count = v; });
+makeSlider('g-layout', 'リングの数', 1, 14, 1, v => `${v | 0}`, () => LAYOUT.rings, v => { LAYOUT.rings = v; });
+makeSlider('g-layout', '最も内側の半径', 0, 4, 0.05, m2, () => LAYOUT.rIn, v => { LAYOUT.rIn = v; });
+makeSlider('g-layout', '最も外側の半径', 1, 9, 0.05, m2, () => LAYOUT.rOut, v => { LAYOUT.rOut = v; });
+makeSlider('g-layout', '天井からの吊り下げ', 0.05, 1.5, 0.01, m2, () => LAYOUT.drop, v => { LAYOUT.drop = v; lightsDirty = gridDirty = true; });
+document.getElementById('relayout').onclick = layoutLights;
+
+// cloth
+const stripsLater = () => { stripsDirty = true; };
+makeSlider('g-cloth', '布の幅', 0.05, 0.3, 0.005, m2, () => CLOTH.width, v => { CLOTH.width = v; stripsLater(); });
+makeSlider('g-cloth', 'リングの間隔（半径方向）', 0.08, 0.6, 0.005, m2, () => CLOTH.pitchR, v => { CLOTH.pitchR = v; stripsLater(); });
+makeSlider('g-cloth', '隣の布とのすき間（円周方向）', 0.0, 0.5, 0.005, m2, () => CLOTH.gapT, v => { CLOTH.gapT = v; stripsLater(); });
+makeSlider('g-cloth', '布の向き（0°=中心を向く）', 0, 90, 1, deg, () => CLOTH.orient, v => { CLOTH.orient = v; stripsLater(); });
+makeSlider('g-cloth', 'トンネル中心の半径', 1, 8, 0.05, m2, () => CLOTH.tunR, v => { CLOTH.tunR = U.uTunR.value = v; mapDirtyStatic = true; });
+makeSlider('g-cloth', 'トンネルの幅（片側）', 0.4, 4, 0.05, m2, () => CLOTH.tunW, v => { CLOTH.tunW = U.uTunW.value = v; mapDirtyStatic = true; });
+makeSlider('g-cloth', 'トンネルの高さ', 1.2, 4, 0.05, m2, () => CLOTH.tunH, v => { CLOTH.tunH = U.uTunH.value = v; });
+makeSlider('g-cloth', '中央・壁際の裾の高さ', 0, 1, 0.01, m2, () => CLOTH.floorGap, v => { CLOTH.floorGap = U.uFloorGap.value = v; });
+makeSlider('g-cloth', '中央の空き（半径）', 0, 3, 0.05, m2, () => CLOTH.rStart, v => { CLOTH.rStart = U.uRStart.value = v; stripsLater(); });
+makeSlider('g-cloth', 'ゆらめき', 0, 2, 0.01, f2, () => CLOTH.wind, v => { CLOTH.wind = U.uWind.value = v; });
+makeSlider('g-cloth', '布の透過（薄さ）', 0, 1, 0.01, f2, () => CLOTH.trans, v => { CLOTH.trans = U.uTrans.value = v; updateSigma(); });
+const cutBox = document.getElementById('cut');
+cutBox.onchange = () => { U.uCut.value = (viewMode === 'orbit' && cutBox.checked) ? 1 : 0; };
+document.getElementById('push').onchange = (e) => { U.uPush.value = e.target.checked ? 1 : 0; };
+
+// environment
+makeSlider('g-env', '部屋の広さ（一辺）', 6, 20, 0.5, v => `${(+v).toFixed(1)} m`, () => ROOM.size,
+  v => { ROOM.size = v; rebuildRoom(); stripsLater(); gridDirty = lightsDirty = true; });
+makeSlider('g-env', '天井高', 2.6, 8, 0.05, m2, () => ROOM.ceil, v => { ROOM.ceil = v; rebuildRoom(); gridDirty = lightsDirty = true; });
+makeSlider('g-env', '空気の霞（光の筋）', 0, 1.5, 0.01, f2, () => ENV.haze, v => { ENV.haze = hazeU.uHaze.value = v; });
+makeSlider('g-env', '露出', 0.1, 4, 0.01, f2, () => ENV.exposure, v => { ENV.exposure = U.uExposure.value = v; });
+makeSlider('g-env', '環境光', 0, 0.2, 0.001, v => (+v).toFixed(3), () => ENV.ambient, v => { ENV.ambient = U.uAmbient.value = v; });
+
+// view + quality
+const viewBtns = {};
+[['walk', '歩く（目線 1.6m）'], ['orbit', '俯瞰']].forEach(([k, label]) => {
+  const b = document.createElement('button'); b.className = 'btn'; b.textContent = label;
+  b.onclick = () => setView(k); viewBtns[k] = b; document.getElementById('viewBtns').appendChild(b);
+});
+const qBtns = {};
+Object.entries(QUALITY).forEach(([k, q]) => {
+  const b = document.createElement('button'); b.className = 'btn'; b.textContent = q.label;
+  b.onclick = () => setQuality(k); qBtns[k] = b; document.getElementById('qualityBtns').appendChild(b);
+});
+const panel = document.getElementById('panel');
+document.getElementById('toggle').onclick = (e) => {
+  panel.classList.toggle('collapsed');
+  e.target.textContent = panel.classList.contains('collapsed') ? '開く' : '閉じる';
+};
+function updateStats() {
+  document.getElementById('stats').textContent = `布 ${stripCount.toLocaleString()} 本 ・ ライト ${lights.length} 灯`;
+}
+
+// ============================================================
+//  Camera: walk (eye level) / orbit
+// ============================================================
+let yaw = 0, pitch = 0.12;
+const walkPos = new THREE.Vector3(CLOTH.tunR, 1.6, 0);
+const keys = {};
+addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT') return;
+  keys[e.code] = true;
+  if (viewMode === 'walk' && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
+});
+addEventListener('keyup', (e) => { keys[e.code] = false; });
+let look = null;
+canvas.addEventListener('pointerdown', (e) => { if (viewMode === 'walk') { look = { x: e.clientX, y: e.clientY }; canvas.setPointerCapture(e.pointerId); } });
+canvas.addEventListener('pointermove', (e) => {
+  if (!look) return;
+  yaw -= (e.clientX - look.x) * 0.004; pitch -= (e.clientY - look.y) * 0.004;
+  pitch = Math.max(-1.4, Math.min(1.4, pitch));
+  look = { x: e.clientX, y: e.clientY };
+});
+canvas.addEventListener('pointerup', () => { look = null; });
+function setView(mode) {
+  viewMode = mode;
+  orbit.enabled = mode === 'orbit';
+  Object.entries(viewBtns).forEach(([k, b]) => b.classList.toggle('on', k === mode));
+  if (mode === 'orbit') {
+    camera.position.set(ROOM.size * 0.35, ROOM.ceil * 1.1, ROOM.size * 1.15);
+    orbit.target.set(0, ROOM.ceil * 0.4, 0);
+    camera.fov = 45;
+  } else {
+    camera.fov = 65;
+  }
+  camera.updateProjectionMatrix();
+  U.uCut.value = (mode === 'orbit' && cutBox.checked) ? 1 : 0;
+  document.getElementById('hud').innerHTML = mode === 'walk'
+    ? 'WASD / 矢印キーで歩く ・ Shift で速く ・ ドラッグで見回す'
+    : 'ドラッグで回転 ・ ホイールでズーム ・ 右ドラッグで移動';
+}
+function updateWalk(dt) {
+  const sp = (keys.ShiftLeft || keys.ShiftRight ? 3.0 : 1.3) * dt;
+  const fwd = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
+  const side = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
+  const turn = (keys.ArrowLeft ? 1 : 0) - (keys.ArrowRight ? 1 : 0);
+  yaw += turn * dt * 1.4;
+  walkPos.x += (-Math.sin(yaw) * fwd + Math.cos(yaw) * side) * sp;
+  walkPos.z += (-Math.cos(yaw) * fwd - Math.sin(yaw) * side) * sp;
+  const lim = ROOM.size / 2 - 0.3;
+  walkPos.x = Math.max(-lim, Math.min(lim, walkPos.x));
+  walkPos.z = Math.max(-lim, Math.min(lim, walkPos.z));
+  walkPos.y = 1.6;
+  camera.position.copy(walkPos);
+  camera.rotation.set(pitch, yaw, 0);
+}
+
+// ============================================================
+//  Sizing / quality
+// ============================================================
+function resize() {
+  const q = QUALITY[quality];
+  const pr = Math.min(devicePixelRatio, 2) * q.pr;
+  renderer.setPixelRatio(pr);
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  const w = Math.max(16, Math.floor(innerWidth * pr * q.hazeScale)), h = Math.max(16, Math.floor(innerHeight * pr * q.hazeScale));
+  if (depthRT) { depthRT.dispose(); hazeRT.dispose(); }
+  depthRT = new THREE.WebGLRenderTarget(w, h, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+  depthRT.depthTexture = new THREE.DepthTexture(w, h);
+  depthRT.depthTexture.type = THREE.UnsignedIntType;
+  hazeRT = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
+  hazeU.uDepth.value = depthRT.depthTexture;
+  compMat.uniforms.uHazeTex.value = hazeRT.texture;
+}
+function setQuality(k) {
+  quality = k;
+  Object.entries(qBtns).forEach(([key, b]) => b.classList.toggle('on', key === k));
+  U.uOccSteps.value = QUALITY[k].occ;
+  hazeU.uHazeSteps.value = QUALITY[k].hazeSteps;
+  stripsDirty = true;
+  resize();
+}
+addEventListener('resize', resize);
+
+// ============================================================
+//  Frame
+// ============================================================
+function renderHaze() {
+  if (ENV.haze <= 0.001) return;
+  // depth pre-pass at haze resolution
+  strips.material = stripDepthMat;
+  roomMeshes.forEach(m => { m.userData.mat = m.material; m.material = depthBasic; });
+  lenses.visible = bodies.visible = false;
+  renderer.setRenderTarget(depthRT);
+  renderer.clear();
+  renderer.render(scene, camera);
+  strips.material = stripMat;
+  roomMeshes.forEach(m => { m.material = m.userData.mat; });
+  lenses.visible = bodies.visible = true;
+
+  const vp = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  hazeU.uInvVP.value.copy(vp).invert();
+  hazeU.uEye.value.copy(camera.position);
+  renderer.setRenderTarget(hazeRT);
+  renderer.render(hazeScene, orthoCam);
+  renderer.setRenderTarget(null);
+  renderer.autoClear = false;
+  renderer.render(compScene, orthoCam);
+  renderer.autoClear = true;
+}
+
+const clock = new THREE.Clock();
+let fpsAcc = 0, fpsN = 0, mapT = 0;
+function frame() {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  U.uTime.value += dt;
+  if (stripsDirty) { stripsDirty = false; rebuildStrips(); }
+  if (viewMode === 'walk') updateWalk(dt); else orbit.update();
+  camera.updateMatrixWorld();
+  U.uCamPos.value.copy(viewMode === 'walk' ? camera.position : new THREE.Vector3(1e4, 0, 1e4));
+  if (gridDirty) rebuildGrid();
+  if (lightsDirty || FX.mode !== 'none') { writeLights(U.uTime.value); lightsDirty = false; }
+
+  renderer.setRenderTarget(null);
+  renderer.render(scene, camera);
+  renderHaze();
+
+  mapT += dt;
+  if (mapT > 1 / 20) { mapT = 0; drawMap(); }
+  fpsAcc += dt; fpsN++;
+  if (fpsAcc > 0.5) { document.getElementById('fps').textContent = `${(fpsN / fpsAcc).toFixed(0)} fps`; fpsAcc = 0; fpsN = 0; }
+  requestAnimationFrame(frame);
+}
+
+rebuildRoom();
+layoutLights();
+setView('walk');
+setQuality('mid');
+frame();
+</script>
+</body>
+</html>
