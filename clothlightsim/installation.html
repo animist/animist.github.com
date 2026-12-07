@@ -124,14 +124,14 @@ const MAXL = 256;        // max lights (light data texture width)
 const GRID_N = 32;       // light culling grid (cells per side)
 const GRID_W = 16;       // texels per cell (x4 = 64 light slots)
 
-const ROOM = { size: 12, ceil: 4.0 };
+const ROOM = { size: 15, ceil: 4.0 };
 const CLOTH = {
   width: 0.12, pitchR: 0.20, gapT: 0.06, rStart: 0.35,
   tunR: 3.4, tunW: 1.5, tunH: 2.5, floorGap: 0.03,
   orient: 0, wind: 0.7, trans: 0.55,
 };
-const LAYOUT = { count: 120, rings: 7, rIn: 0.0, rOut: 5.6, drop: 0.15 };
-const FX = { mode: 'none', speed: 1.0, strength: 0.85 };
+const LAYOUT = { count: 150, rings: 8, rIn: 0.0, rOut: 7.0, drop: 0.15 };
+const FX = { mode: 'huewave', speed: 1.0, strength: 0.85 };
 const ENV = { haze: 0.35, exposure: 1.0, ambient: 0.015 };
 const QUALITY = {
   low:  { label: '軽量', pr: 0.75, occ: 3, hazeScale: 0.25, hazeSteps: 14, segs: 24 },
@@ -846,7 +846,7 @@ for (const [key, m] of Object.entries(FX_MODES)) {
   b.onclick = () => { FX.mode = key; Object.values(fxButtons).forEach(x => x.classList.remove('on')); b.classList.add('on'); lightsDirty = true; };
   fxButtons[key] = b; document.getElementById('fxBtns').appendChild(b);
 }
-fxButtons.none.classList.add('on');
+fxButtons[FX.mode].classList.add('on');
 makeSlider('g-fx', '速さ', 0.05, 3, 0.01, f2, () => FX.speed, v => { FX.speed = v; });
 makeSlider('g-fx', '強さ', 0, 1, 0.01, f2, () => FX.strength, v => { FX.strength = v; lightsDirty = true; });
 
