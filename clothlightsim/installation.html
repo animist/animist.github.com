@@ -103,7 +103,7 @@
       <summary>布</summary>
       <div id="g-cloth"></div>
       <label class="check"><input type="checkbox" id="push" checked> 歩いて通ると布が押しのけられる</label>
-      <label class="check"><input type="checkbox" id="cut" checked> 俯瞰時はアーチの頂点より外側の手前半分を外して断面を見せる</label>
+      <label class="check"><input type="checkbox" id="cut" checked> 俯瞰時はアーチの頂点より外側の手前を外して断面を見せる</label>
     </details>
 
     <details>
@@ -132,6 +132,7 @@ const CLOTH = {
 };
 const LAYOUT = { count: 150, rings: 8, rIn: 0.0, rOut: 7.0, drop: 0.15 };
 const FX = { mode: 'huewave', speed: 1.0, strength: 0.85 };
+const CUT = { angle: 120 };
 const ENV = { haze: 0.35, exposure: 1.0, ambient: 0.015 };
 const QUALITY = {
   low:  { label: '軽量', pr: 0.75, occ: 3, hazeScale: 0.25, hazeSteps: 14, segs: 24 },
@@ -177,7 +178,7 @@ const U = {
   uTime: { value: 0 }, uWind: { value: CLOTH.wind }, uTrans: { value: CLOTH.trans },
   uExposure: { value: ENV.exposure }, uAmbient: { value: ENV.ambient },
   uFill: { value: new THREE.Vector3() }, uOccSteps: { value: 5 },
-  uStripW: { value: CLOTH.width }, uCamPos: { value: new THREE.Vector3() }, uPush: { value: 1 }, uCut: { value: 0 }, uCutDir: { value: new THREE.Vector2(0, 1) },
+  uStripW: { value: CLOTH.width }, uCamPos: { value: new THREE.Vector3() }, uPush: { value: 1 }, uCut: { value: 0 }, uCutDir: { value: new THREE.Vector2(0, 1) }, uCutCos: { value: 0.5 },
 };
 
 // ============================================================
@@ -286,6 +287,7 @@ const STRIP_VS = COMMON + /* glsl */`
 attribute vec4 aStrip;          // x, z, facing angle, phase
 uniform float uStripW, uPush, uCut;
 uniform vec2 uCutDir;
+uniform float uCutCos;
 uniform vec3 uCamPos;
 varying vec3 vWorld; varying vec3 vNormal; varying float vPhase;
 
@@ -320,8 +322,9 @@ vec3 stripPos(vec2 uv){
   return vec3(xz.x, y, xz.y);
 }
 void main(){
-  // cut-away: remove only the camera-side half beyond the arch apex (the centre stays a full ring)
-  if (uCut > 0.5 && length(aStrip.xy) > uTunR && dot(aStrip.xy, uCutDir) > 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  // cut-away: remove a wedge facing the camera, only beyond the arch apex (the centre stays a full ring)
+  float rC = length(aStrip.xy);
+  if (uCut > 0.5 && rC > uTunR && dot(aStrip.xy / rC, uCutDir) > uCutCos) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   vec3 p = stripPos(uv);
   vec3 T = stripPos(uv + vec2(0.02, 0.0)) - p;
   vec3 B = stripPos(uv + vec2(0.0, 0.01)) - p;
@@ -875,6 +878,8 @@ makeSlider('g-cloth', '中央の空き（半径）', 0, 3, 0.05, m2, () => CLOTH
 makeSlider('g-cloth', 'ゆらめき', 0, 2, 0.01, f2, () => CLOTH.wind, v => { CLOTH.wind = U.uWind.value = v; });
 makeSlider('g-cloth', '布の透過（薄さ）', 0, 1, 0.01, f2, () => CLOTH.trans, v => { CLOTH.trans = U.uTrans.value = v; updateSigma(); });
 const cutBox = document.getElementById('cut');
+makeSlider('g-cloth', '断面の切り取り角度（俯瞰時）', 30, 360, 1, deg, () => CUT.angle,
+  v => { CUT.angle = v; U.uCutCos.value = Math.cos(THREE.MathUtils.degToRad(v / 2)); });
 cutBox.onchange = () => { U.uCut.value = (viewMode === 'orbit' && cutBox.checked) ? 1 : 0; };
 document.getElementById('push').onchange = (e) => { U.uPush.value = e.target.checked ? 1 : 0; };
 
