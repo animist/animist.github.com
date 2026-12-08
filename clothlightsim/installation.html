@@ -92,6 +92,13 @@
       <div id="g-fx"></div>
     </details>
 
+    <details open>
+      <summary>動き（ライトの角度）</summary>
+      <div class="note">色の演出と組み合わせられます。ライトごとの「傾き」を基準に、そこから振れます。</div>
+      <div class="btns" id="motionBtns"></div>
+      <div id="g-motion"></div>
+    </details>
+
     <details>
       <summary>ライトの配置</summary>
       <div id="g-layout"></div>
@@ -133,6 +140,7 @@ const CLOTH = {
 const LAYOUT = { count: 150, rings: 8, rIn: 0.0, rOut: 7.0, drop: 0.15 };
 const FX = { mode: 'huewave', speed: 1.0, strength: 0.85 };
 const CUT = { angle: 120 };
+const MOTION = { mode: 'none', speed: 1.0, amp: 25 };
 const ENV = { haze: 0.35, exposure: 1.0, ambient: 0.015 };
 const QUALITY = {
   low:  { label: '軽量', pr: 0.75, occ: 3, hazeScale: 0.25, hazeSteps: 14, segs: 24 },
@@ -563,47 +571,123 @@ function layoutLights() {
 
 const _q = new THREE.Quaternion(), _m = new THREE.Matrix4(), _s = new THREE.Vector3(1, 1, 1);
 const DOWN = new THREE.Vector3(0, -1, 0);
-function lightDir(L) {
+function baseDir(L) {
   const tilt = THREE.MathUtils.degToRad(L.tilt);
   const az = L.th + THREE.MathUtils.degToRad(L.tiltDir);
   return new THREE.Vector3(Math.sin(tilt) * Math.cos(az), -Math.cos(tilt), Math.sin(tilt) * Math.sin(az));
 }
+// Direction actually used this frame (base tilt + motion effect)
+function lightDir(L) { return L._dir || baseDir(L); }
 
+// Motion effects work on the horizontal part h of the beam direction (|h| = sin(tilt)):
+// each returns an offset added to the light's own tilt, or {abs} to aim directly.
+const MOTION_MODES = {
+  none:    { label: '静止' },
+  sway:    { label: 'そろって首振り' },
+  pan:     { label: 'そろって旋回' },
+  bloom:   { label: '開く・閉じる' },
+  wave:    { label: '外へ伝わる波' },
+  vortex:  { label: '渦巻き' },
+  focus:   { label: '一点を追う' },
+  alt:     { label: '交互に交差' },
+  scatter: { label: 'ばらばら' },
+};
+function motionOffset(L, i, t, A, ly) {
+  const sp = MOTION.speed, c = Math.cos(L.th), s = Math.sin(L.th);   // radial unit vector
+  switch (MOTION.mode) {
+    case 'sway':   { const a = A * Math.sin(t * sp * 0.8); return [a, 0]; }
+    case 'pan':    { const p = t * sp * 0.6; return [A * Math.cos(p), A * Math.sin(p)]; }
+    case 'bloom':  { const a = A * (0.5 + 0.5 * Math.sin(t * sp)); return [a * c, a * s]; }
+    case 'wave':   { const a = A * Math.sin(L.r * 1.2 - t * sp * 1.6); return [a * c, a * s]; }
+    case 'vortex': { const a = A * (0.65 + 0.35 * Math.sin(t * sp * 0.9 - L.r * 0.8));
+                     const p = L.th + Math.PI / 2 + 0.5 * Math.sin(t * sp * 0.5);
+                     return [a * Math.cos(p), a * Math.sin(p)]; }
+    case 'focus':  { // a point circling along the tunnel floor; every light aims at it (limited by the swing)
+                     const p = t * sp * 0.35, fx = CLOTH.tunR * Math.cos(p), fz = CLOTH.tunR * Math.sin(p);
+                     const vx = fx - L.x, vz = fz - L.z, len = Math.hypot(vx, vz, ly);
+                     let hx = vx / len, hz = vz / len; const m = Math.hypot(hx, hz);
+                     if (m > A) { hx *= A / m; hz *= A / m; }
+                     return { abs: [hx, hz] }; }
+    case 'alt':    { const a = (i % 2 ? 1 : -1) * A * Math.sin(t * sp * 0.9);
+                     return [a * -s, a * c]; }                            // tangential, neighbours cross
+    case 'scatter':{ const r1 = Math.sin(i * 12.99) * 43758.5, r2 = Math.sin(i * 78.23) * 12543.1;
+                     const f1 = 0.45 + (r1 - Math.floor(r1)) * 0.9, f2 = 0.45 + (r2 - Math.floor(r2)) * 0.9;
+                     return [A * 0.75 * Math.sin(t * sp * f1 + i * 2.1), A * 0.75 * Math.sin(t * sp * f2 + i * 3.7)]; }
+  }
+  return [0, 0];
+}
+let motionApplied = false;
+function computeDirs(t) {
+  if (MOTION.mode === 'none') {
+    if (motionApplied) { lights.forEach(L => { L._dir = null; }); motionApplied = false; gridDirty = lightsDirty = true; }
+    return;
+  }
+  const A = Math.sin(THREE.MathUtils.degToRad(MOTION.amp)), ly = ROOM.ceil - LAYOUT.drop;
+  const HMAX = Math.sin(THREE.MathUtils.degToRad(75));
+  lights.forEach((L, i) => {
+    const b = baseDir(L);
+    const m = motionOffset(L, i, t, A, ly);
+    let hx, hz;
+    if (m.abs) { hx = m.abs[0]; hz = m.abs[1]; } else { hx = b.x + m[0]; hz = b.z + m[1]; }
+    const hl = Math.hypot(hx, hz);
+    if (hl > HMAX) { hx *= HMAX / hl; hz *= HMAX / hl; }
+    L._dir = new THREE.Vector3(hx, -Math.sqrt(Math.max(0, 1 - hx * hx - hz * hz)), hz);
+  });
+  motionApplied = true;
+  gridDirty = lightsDirty = true;   // beams move: refresh the culling grid every frame
+}
+
+const _cellHits = Array.from({ length: GRID_N * GRID_N }, () => []);
 function rebuildGrid() {
+  // Each light's cone footprint is bounded by a circle on the floor (plus the fixture point);
+  // only the cells inside that circle's bounding box are visited, so this stays cheap enough
+  // to run every frame while the beams are moving.
   const N = GRID_N, half = ROOM.size / 2, cell = ROOM.size / N, cellR = cell * 0.75;
-  const ly = ROOM.ceil - LAYOUT.drop;
-  const foot = lights.map(L => {
-    if (!L.on) return null;
+  const ly = ROOM.ceil - LAYOUT.drop, FAR = ROOM.size * 2;
+  for (const h of _cellHits) h.length = 0;
+  lights.forEach((L, i) => {
+    if (!L.on) return;
     const d = lightDir(L);
-    const u = new THREE.Vector3(1, 0, 0).cross(d); if (u.lengthSq() < 1e-4) u.set(0, 0, 1); u.normalize();
-    const v = d.clone().cross(u).normalize();
-    const ang = THREE.MathUtils.degToRad(L.angle);
-    const pts = [[L.x, L.z]];
-    for (let i = 0; i < 12; i++) {
-      const ph = i / 12 * Math.PI * 2;
-      const ray = d.clone().multiplyScalar(Math.cos(ang))
-        .add(u.clone().multiplyScalar(Math.cos(ph) * Math.sin(ang)))
-        .add(v.clone().multiplyScalar(Math.sin(ph) * Math.sin(ang)));
-      const t = ray.y < -0.05 ? Math.min(ly / -ray.y, ROOM.size * 2) : ROOM.size * 2;
-      pts.push([L.x + ray.x * t, L.z + ray.z * t]);
+    // orthonormal basis (u, v) around d
+    let ux = 0, uy = -d.z, uz = d.y;                          // (1,0,0) x d
+    let ul = Math.hypot(uy, uz); if (ul < 1e-2) { ux = 0; uy = 0; uz = 1; ul = 1; }
+    ux /= ul; uy /= ul; uz /= ul;
+    const vx = d.y * uz - d.z * uy, vy = d.z * ux - d.x * uz, vz = d.x * uy - d.y * ux;
+    const ang = THREE.MathUtils.degToRad(L.angle), ca = Math.cos(ang), sa = Math.sin(ang);
+    let sx = L.x, sz = L.z, n = 1;
+    const px = [L.x], pz = [L.z];
+    for (let k = 0; k < 12; k++) {
+      const ph = k / 12 * Math.PI * 2, cp = Math.cos(ph) * sa, sp = Math.sin(ph) * sa;
+      const rx = d.x * ca + ux * cp + vx * sp, ry = d.y * ca + uy * cp + vy * sp, rz = d.z * ca + uz * cp + vz * sp;
+      const t = ry < -0.05 ? Math.min(ly / -ry, FAR) : FAR;
+      px.push(L.x + rx * t); pz.push(L.z + rz * t); sx += L.x + rx * t; sz += L.z + rz * t; n++;
     }
-    let cx = 0, cz = 0; pts.forEach(p => { cx += p[0]; cz += p[1]; }); cx /= pts.length; cz /= pts.length;
-    let rad = 0; pts.forEach(p => { rad = Math.max(rad, Math.hypot(p[0] - cx, p[1] - cz)); });
-    return { cx, cz, rad };
+    const cx = sx / n, cz = sz / n;
+    let rad = 0;
+    for (let k = 0; k < n; k++) rad = Math.max(rad, Math.hypot(px[k] - cx, pz[k] - cz));
+    const reach = rad + cellR;
+    const gx0 = Math.max(0, Math.floor((cx - reach + half) / cell)), gx1 = Math.min(N - 1, Math.floor((cx + reach + half) / cell));
+    const gz0 = Math.max(0, Math.floor((cz - reach + half) / cell)), gz1 = Math.min(N - 1, Math.floor((cz + reach + half) / cell));
+    for (let gz = gz0; gz <= gz1; gz++) for (let gx = gx0; gx <= gx1; gx++) {
+      const dd = Math.hypot(-half + (gx + 0.5) * cell - cx, -half + (gz + 0.5) * cell - cz);
+      if (dd < reach) _cellHits[gz * N + gx].push(dd - rad, i);
+    }
   });
   gridData.fill(-1);
+  const CAP = GRID_W * 4;
   let overflow = 0;
-  for (let gz = 0; gz < N; gz++) for (let gx = 0; gx < N; gx++) {
-    const px = -half + (gx + 0.5) * cell, pz = -half + (gz + 0.5) * cell;
-    const hits = [];
-    foot.forEach((f, i) => {
-      if (!f) return;
-      const dd = Math.hypot(px - f.cx, pz - f.cz);
-      if (dd < f.rad + cellR) hits.push([dd - f.rad, i]);
-    });
-    if (hits.length > GRID_W * 4) { overflow++; hits.sort((a, b) => a[0] - b[0]); hits.length = GRID_W * 4; }
-    const row = gz * N + gx;
-    hits.forEach(([, i], k) => { gridData[(row * GRID_W) * 4 + k] = i; });
+  for (let row = 0; row < N * N; row++) {
+    const h = _cellHits[row];
+    let cnt = h.length / 2;
+    let ids;
+    if (cnt > CAP) {                          // keep the lights whose footprint covers this cell most
+      overflow++;
+      const pairs = []; for (let k = 0; k < h.length; k += 2) pairs.push([h[k], h[k + 1]]);
+      pairs.sort((a, b) => a[0] - b[0]);
+      ids = pairs.slice(0, CAP).map(p => p[1]); cnt = CAP;
+    }
+    const o = row * GRID_W * 4;
+    for (let k = 0; k < cnt; k++) gridData[o + k] = ids ? ids[k] : h[k * 2 + 1];
   }
   gridTex.needsUpdate = true;
   gridDirty = false;
@@ -856,6 +940,16 @@ fxButtons[FX.mode].classList.add('on');
 makeSlider('g-fx', '速さ', 0.05, 3, 0.01, f2, () => FX.speed, v => { FX.speed = v; });
 makeSlider('g-fx', '強さ', 0, 1, 0.01, f2, () => FX.strength, v => { FX.strength = v; lightsDirty = true; });
 
+const motionButtons = {};
+for (const [key, m] of Object.entries(MOTION_MODES)) {
+  const b = document.createElement('button'); b.className = 'btn'; b.textContent = m.label;
+  b.onclick = () => { MOTION.mode = key; Object.values(motionButtons).forEach(x => x.classList.remove('on')); b.classList.add('on'); };
+  motionButtons[key] = b; document.getElementById('motionBtns').appendChild(b);
+}
+motionButtons[MOTION.mode].classList.add('on');
+makeSlider('g-motion', '速さ', 0.05, 3, 0.01, f2, () => MOTION.speed, v => { MOTION.speed = v; });
+makeSlider('g-motion', '振れ幅', 2, 60, 1, deg, () => MOTION.amp, v => { MOTION.amp = v; });
+
 // layout
 makeSlider('g-layout', 'ライトの数', 10, MAXL, 1, v => `${v | 0} 灯`, () => LAYOUT.count, v => { LAYOUT.count = v; });
 makeSlider('g-layout', 'リングの数', 1, 14, 1, v => `${v | 0}`, () => LAYOUT.rings, v => { LAYOUT.rings = v; });
@@ -1068,6 +1162,7 @@ function frame() {
   }
   camera.updateMatrixWorld();
   U.uCamPos.value.copy(viewMode === 'walk' ? camera.position : new THREE.Vector3(1e4, 0, 1e4));
+  computeDirs(U.uTime.value);
   if (gridDirty) rebuildGrid();
   if (lightsDirty || FX.mode !== 'none') { writeLights(U.uTime.value); lightsDirty = false; }
 
