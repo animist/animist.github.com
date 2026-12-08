@@ -103,7 +103,7 @@
       <summary>布</summary>
       <div id="g-cloth"></div>
       <label class="check"><input type="checkbox" id="push" checked> 歩いて通ると布が押しのけられる</label>
-      <label class="check"><input type="checkbox" id="cut" checked> 俯瞰時は手前半分を外して断面を見せる</label>
+      <label class="check"><input type="checkbox" id="cut" checked> 俯瞰時はアーチの頂点より外側の手前半分を外して断面を見せる</label>
     </details>
 
     <details>
@@ -177,7 +177,7 @@ const U = {
   uTime: { value: 0 }, uWind: { value: CLOTH.wind }, uTrans: { value: CLOTH.trans },
   uExposure: { value: ENV.exposure }, uAmbient: { value: ENV.ambient },
   uFill: { value: new THREE.Vector3() }, uOccSteps: { value: 5 },
-  uStripW: { value: CLOTH.width }, uCamPos: { value: new THREE.Vector3() }, uPush: { value: 1 }, uCut: { value: 0 },
+  uStripW: { value: CLOTH.width }, uCamPos: { value: new THREE.Vector3() }, uPush: { value: 1 }, uCut: { value: 0 }, uCutDir: { value: new THREE.Vector2(0, 1) },
 };
 
 // ============================================================
@@ -285,6 +285,7 @@ vec3 toDisplay(vec3 hdr){ return pow(aces(hdr * uExposure), vec3(1.0/2.2)); }
 const STRIP_VS = COMMON + /* glsl */`
 attribute vec4 aStrip;          // x, z, facing angle, phase
 uniform float uStripW, uPush, uCut;
+uniform vec2 uCutDir;
 uniform vec3 uCamPos;
 varying vec3 vWorld; varying vec3 vNormal; varying float vPhase;
 
@@ -319,7 +320,8 @@ vec3 stripPos(vec2 uv){
   return vec3(xz.x, y, xz.y);
 }
 void main(){
-  if (uCut > 0.5 && aStrip.y > 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }  // cut-away half
+  // cut-away: remove only the camera-side half beyond the arch apex (the centre stays a full ring)
+  if (uCut > 0.5 && length(aStrip.xy) > uTunR && dot(aStrip.xy, uCutDir) > 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   vec3 p = stripPos(uv);
   vec3 T = stripPos(uv + vec2(0.02, 0.0)) - p;
   vec3 B = stripPos(uv + vec2(0.0, 0.01)) - p;
@@ -712,6 +714,7 @@ function drawMapStatic(w) {
 }
 function drawMap() {
   const w = mapSize();
+  if (w < 2) return;                    // panel collapsed: nothing to draw (and drawImage of a 0px canvas throws)
   if (mapDirtyStatic) drawMapStatic(w);
   mctx.drawImage(mapStatic, 0, 0);
   const rad = Math.max(3, w / 70);
@@ -1020,6 +1023,10 @@ function frame() {
   U.uTime.value += dt;
   if (stripsDirty) { stripsDirty = false; rebuildStrips(); }
   if (viewMode === 'walk') updateWalk(dt); else orbit.update();
+  if (viewMode === 'orbit') {           // keep the cut facing the camera as it orbits
+    const cx = camera.position.x, cz = camera.position.z, l = Math.hypot(cx, cz);
+    if (l > 1e-3) U.uCutDir.value.set(cx / l, cz / l);
+  }
   camera.updateMatrixWorld();
   U.uCamPos.value.copy(viewMode === 'walk' ? camera.position : new THREE.Vector3(1e4, 0, 1e4));
   if (gridDirty) rebuildGrid();
