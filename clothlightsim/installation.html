@@ -126,7 +126,7 @@ const GRID_W = 16;       // texels per cell (x4 = 64 light slots)
 
 const ROOM = { size: 15, ceil: 4.0 };
 const CLOTH = {
-  width: 0.12, pitchR: 0.20, gapT: 0.06, rStart: 0.35,
+  width: 0.12, pitchR: 0.20, gapT: 0.06, rStart: 0.12,
   tunR: 2.85, tunW: 2.05, tunH: 2.5, floorGap: 0.03,
   orient: 0, wind: 0.7, trans: 0.55,
 };
@@ -140,7 +140,7 @@ const QUALITY = {
   high: { label: '高画質', pr: 1.5, occ: 8, hazeScale: 0.5, hazeSteps: 36, segs: 64 },
 };
 let quality = 'mid';
-let viewMode = 'walk';
+let viewMode = 'orbit';
 let lights = [];
 let selected = new Set();
 let lightsDirty = true, gridDirty = true, stripsDirty = true;
@@ -1084,7 +1084,7 @@ function frame() {
 
 rebuildRoom();
 layoutLights();
-setView('walk');
+setView('orbit');
 setQuality('mid');
 frame();
 </script>
