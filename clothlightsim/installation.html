@@ -592,9 +592,29 @@ const MOTION_MODES = {
   alt:     { label: '交互に交差' },
   scatter: { label: 'ばらばら' },
 };
-function motionOffset(L, i, t, A, ly) {
+// ---- Crossfading between effects --------------------------------------------------
+// Each effect channel (colour / motion) keeps a stack of layers. Picking a new mode pushes a
+// layer that fades in over XFADE.dur seconds with an ease-in-out curve while the older layers
+// keep animating underneath, so a switch (even one made mid-fade) never jumps.
+const XFADE = { dur: 2.5 };
+const nowS = () => performance.now() / 1000;
+const easeInOut = (x) => x <= 0 ? 0 : x >= 1 ? 1 : (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+function pushLayer(layers, mode) {
+  if (layers[layers.length - 1].mode === mode) return;
+  layers.push({ mode, t0: nowS() });
+}
+function layerWeights(layers) {
+  const now = nowS();
+  for (let k = layers.length - 1; k > 0; k--) {           // a fully faded-in layer hides everything below it
+    if (XFADE.dur <= 0 || now - layers[k].t0 >= XFADE.dur) { layers.splice(0, k); break; }
+  }
+  return layers.map((ly, k) => k === 0 ? 1 : easeInOut((now - ly.t0) / XFADE.dur));
+}
+const motionLayers = [{ mode: MOTION.mode, t0: -1e9 }];
+
+function motionOffset(mode, L, i, t, A, ly) {
   const sp = MOTION.speed, c = Math.cos(L.th), s = Math.sin(L.th);   // radial unit vector
-  switch (MOTION.mode) {
+  switch (mode) {
     case 'sway':   { const a = A * Math.sin(t * sp * 0.8); return [a, 0]; }
     case 'pan':    { const p = t * sp * 0.6; return [A * Math.cos(p), A * Math.sin(p)]; }
     case 'bloom':  { const a = A * (0.5 + 0.5 * Math.sin(t * sp)); return [a * c, a * s]; }
@@ -618,7 +638,8 @@ function motionOffset(L, i, t, A, ly) {
 }
 let motionApplied = false;
 function computeDirs(t) {
-  if (MOTION.mode === 'none') {
+  const w = layerWeights(motionLayers);
+  if (motionLayers.length === 1 && motionLayers[0].mode === 'none') {
     if (motionApplied) { lights.forEach(L => { L._dir = null; }); motionApplied = false; gridDirty = lightsDirty = true; }
     return;
   }
@@ -626,9 +647,13 @@ function computeDirs(t) {
   const HMAX = Math.sin(THREE.MathUtils.degToRad(75));
   lights.forEach((L, i) => {
     const b = baseDir(L);
-    const m = motionOffset(L, i, t, A, ly);
-    let hx, hz;
-    if (m.abs) { hx = m.abs[0]; hz = m.abs[1]; } else { hx = b.x + m[0]; hz = b.z + m[1]; }
+    let hx = 0, hz = 0;
+    for (let k = 0; k < motionLayers.length; k++) {
+      const m = motionOffset(motionLayers[k].mode, L, i, t, A, ly);
+      let x, z;
+      if (m.abs) { x = m.abs[0]; z = m.abs[1]; } else { x = b.x + m[0]; z = b.z + m[1]; }
+      if (k === 0) { hx = x; hz = z; } else { hx += (x - hx) * w[k]; hz += (z - hz) * w[k]; }
+    }
     const hl = Math.hypot(hx, hz);
     if (hl > HMAX) { hx *= HMAX / hl; hz *= HMAX / hl; }
     L._dir = new THREE.Vector3(hx, -Math.sqrt(Math.max(0, 1 - hx * hx - hz * hz)), hz);
@@ -714,10 +739,24 @@ const FX_MODES = {
   twinkle: { label: 'きらめき' },
   huewave: { label: '色の波' },
 };
-function fxApply(L, i, t) {
+const fxLayers = [{ mode: FX.mode, t0: -1e9 }];
+const fxActive = () => fxLayers.length > 1 || fxLayers[0].mode !== 'none';
+let _fxW = [1];
+// colour of light i with every colour layer blended (sRGB components and intensity factor)
+function fxColor(L, i, t) {
+  let r = 0, g = 0, b = 0, f = 1;
+  for (let k = 0; k < fxLayers.length; k++) {
+    const e = fxApply(fxLayers[k].mode, L, i, t);
+    const c = hsvToRgb(e.hue, e.sat / 100, 1);
+    if (k === 0) { [r, g, b] = c; f = e.f; }
+    else { const w = _fxW[k]; r += (c[0] - r) * w; g += (c[1] - g) * w; b += (c[2] - b) * w; f += (e.f - f) * w; }
+  }
+  return { r, g, b, f };
+}
+function fxApply(mode, L, i, t) {
   const k = FX.strength, sp = FX.speed;
   let f = 1, dh = 0, sat = L.sat;
-  switch (FX.mode) {
+  switch (mode) {
     case 'ripple':  f = 0.08 + 0.92 * Math.pow(0.5 + 0.5 * Math.cos(L.r * 1.3 - t * sp * 2.0), 4); break;
     case 'rotate':  dh = (L.th * 180 / Math.PI) + t * sp * 40; sat = Math.max(sat, 85 * k); break;
     case 'chase':   f = 0.06 + 0.94 * Math.pow(0.5 + 0.5 * Math.cos(L.th - t * sp * 1.2 + L.r * 0.9), 8); break;
@@ -735,11 +774,12 @@ function writeLights(t) {
   const area = ROOM.size * ROOM.size;
   fillSum.set(0, 0, 0);
   const col = new THREE.Color();
+  _fxW = layerWeights(fxLayers);
   lights.forEach((L, i) => {
     const d = lightDir(L);
     const ang = THREE.MathUtils.degToRad(L.angle);
-    const e = fxApply(L, i, t);
-    const [r, g, b] = hsvToRgb(e.hue, e.sat / 100, 1);
+    const e = fxColor(L, i, t);
+    const { r, g, b } = e;
     const I = L.on ? powerToI(L.power) * e.f : 0;
     const o = i * 4;
     lightData.set([L.x, ly, L.z, Math.cos(ang)], o);
@@ -933,7 +973,7 @@ for (const [name, fn] of Object.entries(COLORS)) {
 const fxButtons = {};
 for (const [key, m] of Object.entries(FX_MODES)) {
   const b = document.createElement('button'); b.className = 'btn'; b.textContent = m.label;
-  b.onclick = () => { FX.mode = key; Object.values(fxButtons).forEach(x => x.classList.remove('on')); b.classList.add('on'); lightsDirty = true; };
+  b.onclick = () => { FX.mode = key; pushLayer(fxLayers, key); Object.values(fxButtons).forEach(x => x.classList.remove('on')); b.classList.add('on'); lightsDirty = true; };
   fxButtons[key] = b; document.getElementById('fxBtns').appendChild(b);
 }
 fxButtons[FX.mode].classList.add('on');
@@ -943,12 +983,13 @@ makeSlider('g-fx', '強さ', 0, 1, 0.01, f2, () => FX.strength, v => { FX.streng
 const motionButtons = {};
 for (const [key, m] of Object.entries(MOTION_MODES)) {
   const b = document.createElement('button'); b.className = 'btn'; b.textContent = m.label;
-  b.onclick = () => { MOTION.mode = key; Object.values(motionButtons).forEach(x => x.classList.remove('on')); b.classList.add('on'); };
+  b.onclick = () => { MOTION.mode = key; pushLayer(motionLayers, key); Object.values(motionButtons).forEach(x => x.classList.remove('on')); b.classList.add('on'); };
   motionButtons[key] = b; document.getElementById('motionBtns').appendChild(b);
 }
 motionButtons[MOTION.mode].classList.add('on');
 makeSlider('g-motion', '速さ', 0.05, 3, 0.01, f2, () => MOTION.speed, v => { MOTION.speed = v; });
 makeSlider('g-motion', '振れ幅', 2, 60, 1, deg, () => MOTION.amp, v => { MOTION.amp = v; });
+makeSlider('g-motion', '切り替えにかける時間（色・動き共通）', 0, 8, 0.1, v => `${(+v).toFixed(1)} 秒`, () => XFADE.dur, v => { XFADE.dur = v; });
 
 // layout
 makeSlider('g-layout', 'ライトの数', 10, MAXL, 1, v => `${v | 0} 灯`, () => LAYOUT.count, v => { LAYOUT.count = v; });
@@ -1164,7 +1205,7 @@ function frame() {
   U.uCamPos.value.copy(viewMode === 'walk' ? camera.position : new THREE.Vector3(1e4, 0, 1e4));
   computeDirs(U.uTime.value);
   if (gridDirty) rebuildGrid();
-  if (lightsDirty || FX.mode !== 'none') { writeLights(U.uTime.value); lightsDirty = false; }
+  if (lightsDirty || fxActive()) { writeLights(U.uTime.value); lightsDirty = false; }
 
   renderer.setRenderTarget(null);
   renderer.render(scene, camera);
